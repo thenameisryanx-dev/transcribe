@@ -37,6 +37,16 @@ protocol WordAligner: AnyObject, Sendable {
     func unload()
 }
 
+/// Writes down what a recording says, so the voice's speech can be checked against the text it was asked to say
+/// (`SpeechCheck.mismatch`).
+protocol SpeechListener: AnyObject, Sendable {
+    var identifier: String { get }
+    var isLoaded: Bool { get }
+    func load(progress: @escaping @Sendable (Double, String) -> Void) async throws
+    func transcribe(samples: [Float], sampleRate: Int, language: ListenLanguage) async throws -> String
+    func unload()
+}
+
 // MARK: - Languages and voices
 
 /// The languages Qwen3-TTS speaks. `automatic` picks one from the text.
@@ -80,11 +90,12 @@ enum ListenVoiceModel {
         voices.first { $0.id == id }
     }
 
-    /// The models it downloads, the word aligner included.
-    static let modelIDs = [SpeechModelFiles.ttsModelID, SpeechModelFiles.ttsTokenizerID, SpeechModelFiles.alignerModelID]
+    /// The models it downloads, the word aligner and the listener that checks its speech included.
+    static let modelIDs = [SpeechModelFiles.ttsModelID, SpeechModelFiles.ttsTokenizerID, SpeechModelFiles.alignerModelID,
+                           SpeechModelFiles.listenerModelID]
 
     /// What its downloads add up to, for telling people before they start.
-    static let approximateDownloadSize: Int64 = 3_480_000_000
+    static let approximateDownloadSize: Int64 = 4_200_000_000
 
     /// How many sentences it makes at once on this Mac, by its GPU and memory. Making more at once is faster until
     /// the GPU is full, and each extra sentence needs little memory beside the model's own 3.8 GB. Measured on a
@@ -157,6 +168,8 @@ enum SpeechModelFiles {
     static let ttsModelID = "aufklarer/Qwen3-TTS-12Hz-0.6B-CustomVoice-MLX-bf16"
     static let ttsTokenizerID = "Qwen/Qwen3-TTS-Tokenizer-12Hz"
     static let alignerModelID = "aufklarer/Qwen3-ForcedAligner-0.6B-4bit"
+    /// Qwen3-ASR, which listens to each sentence the voice makes so one that came out as something else is made again.
+    static let listenerModelID = "aufklarer/Qwen3-ASR-0.6B-MLX-4bit"
 
     static var root: URL {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -423,6 +436,38 @@ final class Qwen3Aligner: WordAligner, @unchecked Sendable {
     }
 }
 
+/// Qwen3-ASR 0.6B (4-bit): writes down what the voice said, so a sentence it moaned, mumbled or made up is caught.
+final class Qwen3Listener: SpeechListener, @unchecked Sendable {
+    let identifier = "qwen3-asr|\(SpeechModelFiles.listenerModelID)"
+    private let box = ModelBox<Qwen3ASRModel>(free: { $0.unload() })
+
+    var isLoaded: Bool { box.value != nil }
+
+    func load(progress: @escaping @Sendable (Double, String) -> Void) async throws {
+        guard box.value == nil else { return }
+        try await onMLXQueue {}
+        let model = try await MLXWorkGate.shared.run { try await Qwen3ASRModel.fromPretrained(
+            modelId: SpeechModelFiles.listenerModelID,
+            cacheDir: try SpeechModelFiles.directory(for: SpeechModelFiles.listenerModelID),
+            progressHandler: { fraction, message in progress(fraction, message) }
+        ) }
+        box.value = model
+    }
+
+    func transcribe(samples: [Float], sampleRate: Int, language: ListenLanguage) async throws -> String {
+        let box = box
+        return try await onMLXQueue {
+            guard let model = box.value else { throw SpeechEngineError.notLoaded }
+            let hint = language == .automatic ? nil : language.displayName
+            return model.transcribe(audio: samples, sampleRate: sampleRate, language: hint)
+        }
+    }
+
+    func unload() {
+        box.release()
+    }
+}
+
 // MARK: - Speaking sentences
 
 /// Spots speech the voice got wrong, so it can be made again. Qwen3-TTS now and then crackles through a sentence:
@@ -445,6 +490,50 @@ enum SpeechCheck {
         return faults
     }
 
+    /// Least share of the words a take must get right: below this it said something else (moaned, mumbled, made words
+    /// up) and is made again. Lenient, since the listener mishears now and then too, mostly names and rare words.
+    static let leastAgreement = 0.6
+
+    /// How far what was heard is from what the voice was asked to say: 0 when they agree well enough, else up to 100
+    /// (nothing like it at all). Comparable with a crackle's clicks; a take that babbles to its cap is worse still.
+    static func mismatch(heard: String, expected: String, language: ListenLanguage) -> Int {
+        let score = agreement(heard: heard, expected: expected, language: language)
+        return score >= leastAgreement ? 0 : Int(((1 - score) * 100).rounded())
+    }
+
+    /// From 0 to 1, how well what was heard matches what was expected: the words both say in the same order, over
+    /// the larger count of the two, so saying other words, more words or none all score low. The listener writes
+    /// numbers as digits, so both are compared written out. Languages without spaces are compared a character at a
+    /// time.
+    static func agreement(heard: String, expected: String, language: ListenLanguage) -> Double {
+        let mine = tokens(expected, language: language)
+        let theirs = tokens(SpokenNumbers.spoken(SpokenSymbols.spoken(heard, language: language), language: language), language: language)
+        guard !mine.isEmpty else { return 1 }
+        guard !theirs.isEmpty else { return 0 }
+        return Double(commonInOrder(mine, theirs)) / Double(max(mine.count, theirs.count))
+    }
+
+    private static func tokens(_ text: String, language: ListenLanguage) -> [String] {
+        let lowered = text.lowercased()
+        if !SpokenSymbols.isSpaced(language) {
+            return lowered.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map { String($0) }
+        }
+        return lowered.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+    }
+
+    /// The length of the longest run of words the two share in the same order (not necessarily next to each other).
+    private static func commonInOrder(_ a: [String], _ b: [String]) -> Int {
+        var previous = [Int](repeating: 0, count: b.count + 1)
+        for word in a {
+            var current = [Int](repeating: 0, count: b.count + 1)
+            for (index, other) in b.enumerated() {
+                current[index + 1] = word == other ? previous[index] + 1 : max(previous[index + 1], current[index])
+            }
+            previous = current
+        }
+        return previous[b.count]
+    }
+
     /// Samples that jump from the one before by more than a quarter of full scale and half the take's peak: speech
     /// moves far less than that from one sample to the next, so each is a click.
     static func clicks(in samples: [Float]) -> Int {
@@ -465,11 +554,17 @@ enum SpeechCheck {
 struct SentenceSpeaker: Sendable {
     let synthesizer: any SpeechSynthesizer
     let aligner: any WordAligner
+    /// Listens to each take and has it made again when it didn't say its sentence. Without one, only how a take
+    /// sounds is checked (crackling, babbling on, silence).
+    var listener: (any SpeechListener)? = nil
 
     /// Part of the key sentences are saved under. `spoken-numbers` marks speech made with numbers written out as
     /// words (`SpokenNumbers`), so sentences saved before, with numbers that were never highlighted in time, are
-    /// made again.
-    var identifier: String { "\(synthesizer.identifier)+\(aligner.identifier)+spoken-numbers" }
+    /// made again; `listened` marks speech checked by the listener, so takes saved unchecked (a sentence moaned or
+    /// made up, played every time after) are made again too.
+    var identifier: String {
+        "\(synthesizer.identifier)+\(aligner.identifier)+spoken-numbers" + (listener == nil ? "" : "+listened")
+    }
 
     /// How many more times a sentence that came out wrong (`SpeechCheck`) is made, keeping the best take.
     static let retries = 2
@@ -480,7 +575,10 @@ struct SentenceSpeaker: Sendable {
         guard audio.count == sentences.count else { throw SpeechEngineError.noAudio }
         // Sentences that came out wrong are made again together, and the take with the fewest faults is kept.
         let wordCounts = texts.map { $0.split(whereSeparator: \.isWhitespace).count }
-        var faults = audio.indices.map { SpeechCheck.faults(in: audio[$0], words: wordCounts[$0]) }
+        var faults: [Int] = []
+        for index in audio.indices {
+            faults.append(try await self.faults(in: audio[index], text: texts[index], words: wordCounts[index], language: language))
+        }
         for _ in 0..<Self.retries {
             let redo = faults.indices.filter { faults[$0] > 0 }
             guard !redo.isEmpty else { break }
@@ -488,7 +586,7 @@ struct SentenceSpeaker: Sendable {
             let again = try await synthesizer.synthesize(redo.map { texts[$0] }, voice: voice, language: language)
             guard again.count == redo.count else { break }
             for (take, index) in zip(again, redo) {
-                let takeFaults = SpeechCheck.faults(in: take, words: wordCounts[index])
+                let takeFaults = try await self.faults(in: take, text: texts[index], words: wordCounts[index], language: language)
                 if takeFaults < faults[index] {
                     audio[index] = take
                     faults[index] = takeFaults
@@ -513,6 +611,22 @@ struct SentenceSpeaker: Sendable {
             ))
         }
         return spoken
+    }
+
+    /// How wrong a take is: how it sounds (`SpeechCheck.faults`) and, with a listener, how far what it says is from
+    /// `text`. A take that babbled to its cap or said nothing isn't listened to; it's already as bad as it gets.
+    private func faults(in speech: SynthesizedSpeech, text: String, words: Int, language: ListenLanguage) async throws -> Int {
+        let sound = SpeechCheck.faults(in: speech, words: words)
+        guard let listener, sound < 1_000 else { return sound }
+        do {
+            let heard = try await listener.transcribe(samples: speech.samples, sampleRate: speech.sampleRate, language: language)
+            return sound + SpeechCheck.mismatch(heard: heard, expected: text, language: language)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // The listener failing is no reason to lose the sentence: it's judged on how it sounds alone.
+            return sound
+        }
     }
 
     /// When each of the sentence's words is said. The aligner times the words the voice said (a number is several),

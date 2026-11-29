@@ -113,7 +113,9 @@ final class ListenModel: ObservableObject {
     var voice: ListenVoice { ListenVoiceModel.voice(voiceID) ?? ListenVoiceModel.voices[0] }
 
     private let speaker: SentenceSpeaker
-    private var isVoiceLoaded: Bool { speaker.synthesizer.isLoaded && speaker.aligner.isLoaded }
+    private var isVoiceLoaded: Bool {
+        speaker.synthesizer.isLoaded && speaker.aligner.isLoaded && (speaker.listener?.isLoaded ?? true)
+    }
     private let store: SpokenSentenceStore
     private let defaults: UserDefaults
     private let textFileURL: URL?
@@ -148,6 +150,7 @@ final class ListenModel: ObservableObject {
     init(
         synthesizer: any SpeechSynthesizer = Qwen3Synthesizer(),
         aligner: any WordAligner = Qwen3Aligner(),
+        listener: (any SpeechListener)? = Qwen3Listener(),
         store: SpokenSentenceStore = SpokenSentenceStore(root: SpokenSentenceStore.defaultRoot),
         defaults: UserDefaults = .standard,
         textFileURL: URL? = ListenModel.defaultTextFileURL,
@@ -157,7 +160,7 @@ final class ListenModel: ObservableObject {
     ) {
         self.player = player ?? ListenAudioPlayer()
         self.mlxWork = mlxWork
-        speaker = SentenceSpeaker(synthesizer: synthesizer, aligner: aligner)
+        speaker = SentenceSpeaker(synthesizer: synthesizer, aligner: aligner, listener: listener)
         self.store = store
         self.defaults = defaults
         self.textFileURL = textFileURL
@@ -606,8 +609,9 @@ final class ListenModel: ObservableObject {
                 }
             }
             // The voice is most of what's loaded, so it takes most of the bar.
-            try await speaker.synthesizer.load { fraction, message in report(fraction * 0.85, message) }
-            try await speaker.aligner.load { fraction, message in report(0.85 + fraction * 0.15, message) }
+            try await speaker.synthesizer.load { fraction, message in report(fraction * 0.75, message) }
+            try await speaker.aligner.load { fraction, message in report(0.75 + fraction * 0.13, message) }
+            try await speaker.listener?.load { fraction, message in report(0.88 + fraction * 0.12, message) }
         }
         loadTask = task
         voiceState = .loading(progress: 0, message: "Loading the voice…")
@@ -761,6 +765,7 @@ final class ListenModel: ObservableObject {
     private func unloadVoice() {
         speaker.synthesizer.unload()
         speaker.aligner.unload()
+        speaker.listener?.unload()
         voiceState = .notLoaded
     }
 

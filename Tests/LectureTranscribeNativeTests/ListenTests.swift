@@ -106,6 +106,31 @@ final class FakeAligner: WordAligner, @unchecked Sendable {
     func unload() {}
 }
 
+/// Hears what it's told to, one answer per take in the order they're listened to (silence once it runs out), and
+/// counts the takes. `failure` makes every take fail to be heard.
+final class ScriptedListener: SpeechListener, @unchecked Sendable {
+    let identifier = "scripted-listener"
+    var isLoaded: Bool { true }
+    var failure: Error?
+    private let lock = NSLock()
+    private var answers: [String]
+    private var count = 0
+
+    init(hears answers: [String]) { self.answers = answers }
+
+    var takesHeard: Int { lock.withLock { count } }
+    func load(progress: @escaping @Sendable (Double, String) -> Void) async throws {}
+    func unload() {}
+
+    func transcribe(samples: [Float], sampleRate: Int, language: ListenLanguage) async throws -> String {
+        if let failure { throw failure }
+        return lock.withLock {
+            count += 1
+            return answers.isEmpty ? "" : answers.removeFirst()
+        }
+    }
+}
+
 /// A Listen model with a fake voice (already downloaded, unless `downloader` says otherwise), making `sentencesAtOnce` sentences at a time, with its own saved text, settings
 /// and saved speech in `directory`. By default its audio device fails at once, so tests don't use this Mac's speakers.
 @MainActor
@@ -116,11 +141,13 @@ func makeTestListenModel(
     player: ListenAudioPlayer? = nil,
     mlxWork: MLXWorkGate = MLXWorkGate(),
     defaults: UserDefaults = InMemoryDefaults(),
-    downloader: FakeDownloader = FakeDownloader(downloaded: true)
+    downloader: FakeDownloader = FakeDownloader(downloaded: true),
+    listener: (any SpeechListener)? = nil
 ) -> ListenModel {
     let model = ListenModel(
         synthesizer: synthesizer,
         aligner: FakeAligner(),
+        listener: listener,
         store: SpokenSentenceStore(root: directory.appendingPathComponent("listen_audio", isDirectory: true)),
         defaults: defaults,
         textFileURL: directory.appendingPathComponent("listen.txt"),
@@ -1019,5 +1046,139 @@ final class ModelBoxTests: XCTestCase {
         box.release()
         await mlxQueueIdle()
         XCTAssertEqual(returns.times, 0)
+    }
+}
+
+// MARK: - Symbols
+
+final class SpokenSymbolsTests: XCTestCase {
+    private func voice(_ text: String, _ language: ListenLanguage = .english) -> String {
+        ReadingDocument(text: text).sentences[0].voiceText(in: language)
+    }
+
+    /// The voice chuckled or breathed at a colon; it's a pause now, or the end of the sentence when nothing follows.
+    func testAColonIsAPause() {
+        XCTAssertEqual(voice("Step 1: start with a guess."), "Step one, start with a guess.")
+        XCTAssertEqual(voice("Here's the neat part: the residuals already tell you."), "Here's the neat part, the residuals already tell you.")
+        XCTAssertEqual(voice("New guess = old guess + the tree's correction:"), "New guess equals old guess plus the tree's correction.")
+        // Not a time or a link.
+        XCTAssertEqual(SpokenSymbols.spoken("Meet at 10:30 on https://example.com", language: .english), "Meet at 10:30 on https://example.com")
+    }
+
+    /// "89,000 – 64,000" was read as a range ("to"), and "=" and the signs were guessed at.
+    func testAnEquationIsReadAsOne() {
+        XCTAssertEqual(
+            voice("CS student: 89,000 – 64,000 = +25,000 (we guessed too low)"),
+            "CS student, eighty-nine thousand minus sixty-four thousand equals plus twenty-five thousand (we guessed too low)")
+        XCTAssertEqual(voice("Psych student: 45,000 – 64,000 = −19,000"), "Psych student, forty-five thousand minus sixty-four thousand equals minus nineteen thousand")
+        XCTAssertEqual(voice("So 5-3=2."), "So five minus three equals two.")
+        XCTAssertEqual(voice("Then 2 × 3 = 6."), "Then two times three equals six.")
+    }
+
+    func testArrowsAndDashesBetweenWordsArePauses() {
+        XCTAssertEqual(voice("Residual –19,000 → guess too high → move it down"), "Residual minus nineteen thousand, guess too high, move it down")
+        XCTAssertEqual(voice("For each student: actual – guess."), "For each student, actual, guess.")
+        XCTAssertEqual(voice("The model—which is wrong—still learns."), "The model, which is wrong, still learns.")
+        XCTAssertEqual(voice("Compute new residuals (actual – new guess), then repeat."), "Compute new residuals (actual, new guess), then repeat.")
+    }
+
+    /// Ranges, words with hyphens and the like stay as they were.
+    func testRangesAndHyphensAreLeftAlone() {
+        XCTAssertEqual(voice("From 1990–1995 it grew."), "From nineteen ninety to nineteen ninety-five it grew.")
+        // Its number written out, but no "minus".
+        XCTAssertEqual(voice("A well-known COVID-19 study."), "A well-known COVID-nineteen study.")
+        XCTAssertEqual(voice("Pages 10-20."), "Pages ten to twenty.")
+    }
+
+    func testLanguagesWithoutSpacesAreLeftAlone() {
+        XCTAssertEqual(SpokenSymbols.spoken("步骤一：开始 → 结束", language: .chinese), "步骤一：开始 → 结束")
+        // Other spaced languages get the pauses but keep their own symbols.
+        XCTAssertEqual(SpokenSymbols.spoken("Schritt 1: raten.", language: .german), "Schritt 1, raten.")
+    }
+
+    /// What's said for a symbol is highlighted on it: "=" while "equals" is said, a number with its sign.
+    func testSaidSymbolsAreWordsOnScreen() {
+        let sentence = ReadingDocument(text: "89,000 – 64,000 = +25,000 (we guessed too low)").sentences[0]
+        XCTAssertEqual(sentence.words.map(\.text), ["89,000", "–", "64,000", "=", "+25,000", "we", "guessed", "too", "low"])
+        XCTAssertEqual(sentence.spokenWords(in: .english), [
+            ["eighty-nine", "thousand"], ["minus"], ["sixty-four", "thousand"], ["equals"], ["plus", "twenty-five", "thousand"],
+            ["we"], ["guessed"], ["too"], ["low"],
+        ])
+        // Every word the voice is given belongs to a word on screen, so the highlight keeps up.
+        XCTAssertEqual(sentence.spokenWords(in: .english).flatMap { $0 }.joined(separator: " "),
+                       sentence.voiceText(in: .english).replacingOccurrences(of: "(", with: "").replacingOccurrences(of: ")", with: ""))
+        // A dash in a sentence that isn't an equation is a pause, not a word.
+        XCTAssertEqual(ReadingDocument(text: "For each student: actual – guess.").sentences[0].words.map(\.text),
+                       ["For", "each", "student", "actual", "guess"])
+    }
+}
+
+// MARK: - Listening back
+
+final class ListeningBackTests: XCTestCase {
+    func testTakesThatSayTheirSentenceAgree() {
+        XCTAssertEqual(SpeechCheck.mismatch(heard: "Step 1, start with a guess.", expected: "Step one, start with a guess.", language: .english), 0)
+        XCTAssertEqual(SpeechCheck.mismatch(heard: "It costs $51,000.", expected: "It costs fifty-one thousand dollars.", language: .english), 0)
+        // A misheard name or two is the listener's mistake, not the voice's.
+        XCTAssertEqual(SpeechCheck.mismatch(heard: "Pascale calls it gradient descent on a tree.", expected: "Pascal calls it gradient descent on a tree.", language: .english), 0)
+    }
+
+    /// Moaning, mumbling and made-up words don't say the sentence.
+    func testTakesThatSaySomethingElseAreFaults() {
+        let expected = "Each tree fixes a bit of what's still wrong."
+        XCTAssertEqual(SpeechCheck.mismatch(heard: "", expected: expected, language: .english), 100)
+        XCTAssertGreaterThan(SpeechCheck.mismatch(heard: "Mmm. Hmm.", expected: expected, language: .english), 90)
+        XCTAssertGreaterThan(SpeechCheck.mismatch(heard: "The weather is nice today, isn't it?", expected: expected, language: .english), 50)
+        XCTAssertGreaterThan(SpeechCheck.mismatch(heard: "Each tree.", expected: expected, language: .english), 0)
+        // Saying it and then running on with more is wrong too.
+        XCTAssertGreaterThan(SpeechCheck.mismatch(heard: expected + " And then the model laughed and kept on talking about trees.", expected: expected, language: .english), 0)
+    }
+
+    func testLanguagesWithoutSpacesAreComparedByCharacter() {
+        XCTAssertEqual(SpeechCheck.mismatch(heard: "今天天气很好。", expected: "今天天气很好", language: .chinese), 0)
+        XCTAssertGreaterThan(SpeechCheck.mismatch(heard: "嗯", expected: "今天天气很好", language: .chinese), 0)
+    }
+
+    /// The take the listener heard as moaning is made again; the one that said its sentence is kept.
+    func testASentenceThatWasntSaidIsMadeAgain() async throws {
+        let synthesizer = ScriptedSynthesizer(takes: [[.clean, .clean], [.clean]])
+        let listener = ScriptedListener(hears: ["Mmm, ahh.", "They get it from food.", "Cells need energy."])
+        let speaker = SentenceSpeaker(synthesizer: synthesizer, aligner: FakeAligner(), listener: listener)
+        let sentences = ReadingDocument(text: "Cells need energy. They get it from food.").sentences
+        _ = try await speaker.speak(sentences, voice: "ryan", language: .english)
+        XCTAssertEqual(synthesizer.batches, [["Cells need energy.", "They get it from food."], ["Cells need energy."]])
+        XCTAssertEqual(listener.takesHeard, 3)
+    }
+
+    /// A take that babbles to its cap isn't worth listening to; it's made again either way.
+    func testABabblingTakeIsntListenedTo() async throws {
+        let synthesizer = ScriptedSynthesizer(takes: [[.babble], [.clean]])
+        let listener = ScriptedListener(hears: ["Cells need energy."])
+        let speaker = SentenceSpeaker(synthesizer: synthesizer, aligner: FakeAligner(), listener: listener)
+        _ = try await speaker.speak(ReadingDocument(text: "Cells need energy.").sentences, voice: "ryan", language: .english)
+        XCTAssertEqual(synthesizer.batches.count, 2)
+        XCTAssertEqual(listener.takesHeard, 1)
+    }
+
+    func testAListenerThatFailsDoesntLoseTheSentence() async throws {
+        let synthesizer = ScriptedSynthesizer(takes: [[.clean]])
+        let listener = ScriptedListener(hears: [])
+        listener.failure = SpeechEngineError.notLoaded
+        let speaker = SentenceSpeaker(synthesizer: synthesizer, aligner: FakeAligner(), listener: listener)
+        let spoken = try await speaker.speak(ReadingDocument(text: "Cells need energy.").sentences, voice: "ryan", language: .english)
+        XCTAssertEqual(spoken.count, 1)
+        XCTAssertEqual(synthesizer.batches.count, 1)
+    }
+
+    /// Speech saved before it was listened to (some of it moaned) is made again, checked this time.
+    func testCheckedSpeechIsSavedApart() {
+        let unchecked = SentenceSpeaker(synthesizer: FakeSynthesizer(), aligner: FakeAligner())
+        let checked = SentenceSpeaker(synthesizer: FakeSynthesizer(), aligner: FakeAligner(), listener: ScriptedListener(hears: []))
+        XCTAssertNotEqual(unchecked.identifier, checked.identifier)
+    }
+
+    func testTheListenerIsDownloadedWithTheVoice() {
+        XCTAssertTrue(ListenVoiceModel.modelIDs.contains(SpeechModelFiles.listenerModelID))
+        XCTAssertTrue(SpeechModelBundle.listen.contains { $0.id == SpeechModelFiles.listenerModelID })
     }
 }

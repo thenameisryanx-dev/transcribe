@@ -173,21 +173,24 @@ enum SpokenNumbers {
 }
 
 extension ReadingSentence {
-    /// What the voice is given for this sentence in `language`: `spokenText` with its numbers written out.
+    /// What the voice is given for this sentence in `language`: `spokenText` with its symbols said or made pauses
+    /// (`SpokenSymbols`) and its numbers written out.
     func voiceText(in language: ListenLanguage) -> String {
-        SpokenNumbers.spoken(spokenText, language: language)
+        SpokenNumbers.spoken(SpokenSymbols.spoken(spokenText, language: language), language: language)
     }
 
-    /// The words the voice says for each of the sentence's words: the word itself, or for a number the words it's
-    /// read as. One list per word in `words`.
+    /// The words the voice says for each of the sentence's words: the word itself, or for a number or a symbol
+    /// ("+25,000", "=") the words it's read as. One list per word in `words`.
     func spokenWords(in language: ListenLanguage) -> [[String]] {
-        words.enumerated().map { index, word in
+        let equation = SpokenSymbols.isEquation(spokenText)
+        return words.enumerated().map { index, word in
             // "p" and "pp" before a number are read as page and pages (see `SpokenNumbers.spoken`).
             if language == .english, ["p", "pp"].contains(word.text.lowercased()),
                words.indices.contains(index + 1), words[index + 1].text.first?.isNumber == true {
                 return [word.text.count == 1 ? "page" : "pages"]
             }
-            let spoken = SpokenNumbers.spoken(word.text, language: language)
+            let symbols = SpokenSymbols.spoken(word.text, language: language, equation: equation)
+            let spoken = SpokenNumbers.spoken(symbols, language: language)
                 .split(whereSeparator: \.isWhitespace).map(String.init)
             return spoken.isEmpty ? [word.text] : spoken
         }
