@@ -202,20 +202,30 @@ struct ReadingDocument: Equatable, Sendable {
         var words: [ReadingWord] = []
         var index = range.location
         let end = NSMaxRange(range)
+        // In an equation a dash on its own is said ("minus"), so it's a word to highlight (see `SpokenSymbols`).
+        let equation = SpokenSymbols.isEquation(text.substring(with: range))
         while index < end {
             let gap = text.rangeOfCharacter(from: CharacterSet.whitespacesAndNewlines.inverted, options: [], range: NSRange(location: index, length: end - index))
             guard gap.location != NSNotFound else { break }
             let next = text.rangeOfCharacter(from: .whitespacesAndNewlines, options: [], range: NSRange(location: gap.location, length: end - gap.location))
             let chunkEnd = next.location == NSNotFound ? end : next.location
             let chunk = NSRange(location: gap.location, length: chunkEnd - gap.location)
-            words.append(contentsOf: wordsInChunk(chunk, of: text))
+            words.append(contentsOf: wordsInChunk(chunk, of: text, equation: equation))
             index = chunkEnd
         }
         return words
     }
 
-    private static func wordsInChunk(_ chunk: NSRange, of text: NSString) -> [ReadingWord] {
+    /// Symbols the voice is given as words ("equals", "plus", "times"), so they're highlighted as they're said.
+    private static let saidSymbols: Set<String> = ["=", "+", "×", "✕"]
+    /// Dashes, which are said ("minus") only in an equation.
+    private static let dashes: Set<String> = ["-", "–", "—", "−"]
+
+    private static func wordsInChunk(_ chunk: NSRange, of text: NSString, equation: Bool) -> [ReadingWord] {
         let chunkText = text.substring(with: chunk)
+        if saidSymbols.contains(chunkText) || (equation && dashes.contains(chunkText)) {
+            return [ReadingWord(range: chunk, text: chunkText)]
+        }
         if chunkText.unicodeScalars.contains(where: isUnspacedScript) {
             let tokenizer = NLTokenizer(unit: .word)
             tokenizer.string = chunkText
@@ -232,9 +242,14 @@ struct ReadingDocument: Equatable, Sendable {
         // kept only if it has a letter or digit.
         let trimmable = CharacterSet.punctuationCharacters.union(.symbols)
         let scalars = Array(chunkText.unicodeScalars)
-        guard let firstKept = scalars.firstIndex(where: { !trimmable.contains($0) }),
+        guard var firstKept = scalars.firstIndex(where: { !trimmable.contains($0) }),
               let lastKept = scalars.lastIndex(where: { !trimmable.contains($0) })
         else { return [] }
+        // A number keeps its sign ("+25,000", "−19,000"), which is said with it.
+        if firstKept > 0, "+-–−".unicodeScalars.contains(scalars[firstKept - 1]),
+           CharacterSet.decimalDigits.contains(scalars[firstKept]) {
+            firstKept -= 1
+        }
         let kept = String(String.UnicodeScalarView(scalars[firstKept...lastKept]))
         guard kept.unicodeScalars.contains(where: { CharacterSet.alphanumerics.contains($0) }) else { return [] }
         let leading = String(String.UnicodeScalarView(scalars[..<firstKept])).utf16.count

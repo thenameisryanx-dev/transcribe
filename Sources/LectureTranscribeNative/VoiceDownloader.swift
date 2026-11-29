@@ -38,6 +38,11 @@ struct SpeechModelBundle: Sendable {
             extraFiles: ["vocab.json", "merges.txt", "tokenizer_config.json", "quantize_config.json"],
             approximateBytes: 983_200_000
         ),
+        SpeechModelBundle(
+            id: SpeechModelFiles.listenerModelID,
+            extraFiles: ["vocab.json", "merges.txt", "tokenizer_config.json"],
+            approximateBytes: 712_800_000
+        ),
     ]
 
     func isComplete(in directory: URL) -> Bool {
