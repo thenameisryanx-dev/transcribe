@@ -209,6 +209,7 @@ final class UpdateChecker: ObservableObject {
                 )
                 // The helper owns the work directory now and swaps the app once this process exits.
                 workDirectory = nil
+                AppBundleName.isReplacingApp = true
                 NSApplication.shared.terminate(nil)
             } catch is CancellationError {
                 installState = .idle
