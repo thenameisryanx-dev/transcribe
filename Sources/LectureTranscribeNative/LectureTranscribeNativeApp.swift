@@ -126,7 +126,7 @@ struct LectureTranscribeNativeApp: App {
     var body: some Scene {
         let _ = configureAppLifecycle()
 
-        WindowGroup("Lecture Transcribe") {
+        WindowGroup("Hearsay") {
             RootView()
                 .environmentObject(viewModel)
                 .environmentObject(updateChecker)
@@ -167,15 +167,15 @@ struct LectureTranscribeNativeApp: App {
             systemImage: "waveform.and.mic"
         ) {
             VStack(alignment: .leading, spacing: 8) {
-                Text(viewModel.isRunning ? "Transcription in progress" : "Lecture Transcribe")
+                Text(viewModel.isRunning ? "Transcription in progress" : "Hearsay")
                     .font(.headline)
                 Text("\(viewModel.progressLabel) • \(viewModel.statusText)")
                     .foregroundStyle(.secondary)
                 Divider()
-                Button("Open Lecture Transcribe") {
+                Button("Open Hearsay") {
                     activateAndBringPrimaryWindowToFront()
                 }
-                Button("Quit Lecture Transcribe") {
+                Button("Quit Hearsay") {
                     NSApplication.shared.terminate(nil)
                 }
             }

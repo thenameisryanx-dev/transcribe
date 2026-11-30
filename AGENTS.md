@@ -20,7 +20,7 @@ Preserve existing shipped behavior while adding or fixing features. Do not remov
 - `Runs` pane remains reachable from `RootView` and renders run list/details.
 - History persistence remains enabled through `TranscriptionHistoryStore`.
 - `TranscribeViewModel` loads and saves history entries.
-- The single launcher `Open Lecture Transcribe.command` keeps working and resolves the project from its own location (no hardcoded user paths).
+- The single launcher `Open Hearsay.command` keeps working and resolves the project from its own location (no hardcoded user paths).
 
 `Tests/LectureTranscribeNativeTests/CoreFeaturesTests.swift` and `PaneRenderingTests.swift` check the app behaviors above (`scripts/regression_check.sh` checks the launcher), and `TranscriptJobTests.swift`, `TranscriptTextTests.swift` and `SubtitleTextTests.swift` check transcripts and subtitles against the exact output recorded in `Tests/golden/`. When an invariant changes on purpose, update those tests in the same change; when you add or fix a feature, add a test for it.
 

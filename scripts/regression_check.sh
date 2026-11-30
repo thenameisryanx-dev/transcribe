@@ -99,12 +99,16 @@ in_app 'Button("New Transcription")'
 not_in_app 'TRANSCRIBE_PYTHON'
 grep -Eq '^[0-9]+(\.[0-9]+)*$' VERSION
 has_fixed '<string>$APP_VERSION</string>' build_macos_dmg.sh
+# Installed copies (named Lecture Transcribe before 1.7.0) find the update's app by its bundle ID, so it never changes.
+has_fixed 'BUNDLE_ID="com.ryanxu.lecturetranscribe"' build_macos_dmg.sh
+has_fixed 'APP_NAME="Hearsay"' build_macos_dmg.sh
 
 echo "[4/4] Verifying launcher entry point..."
-LAUNCHER="Open Lecture Transcribe.command"
+LAUNCHER="Open Hearsay.command"
 [[ -f "$LAUNCHER" ]]
 [[ -x "$LAUNCHER" ]]
 [[ ! -e "Open Lecture Transcribe Native.command" ]]
+[[ ! -e "Open Lecture Transcribe.command" ]]
 [[ -f "scripts/ensure_dev_media_tools.sh" ]]
 [[ -x "scripts/swift_build_dir.sh" ]]
 zsh -n "scripts/swift_build_dir.sh"
@@ -149,9 +153,9 @@ has_fixed 'mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib' build_maco
 lacks 'homebrew|brew install ffmpeg|command -v ffmpeg' build_macos_dmg.sh
 lacks 'homebrew|brew install ffmpeg|command -v ffmpeg' scripts/ensure_dev_media_tools.sh
 git ls-files --error-unmatch vendor >/dev/null 2>&1 && { echo "vendor/ffmpeg must not be tracked in git"; exit 1; }
-if [[ -d "Lecture Transcribe.app" ]]; then
-  [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "Lecture Transcribe.app/Contents/Info.plist")" == "LectureTranscribeNative" ]]
-  [[ ! -e "Lecture Transcribe.app/Contents/MacOS/launcher" ]]
+if [[ -d "Hearsay.app" ]]; then
+  [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "Hearsay.app/Contents/Info.plist")" == "LectureTranscribeNative" ]]
+  [[ ! -e "Hearsay.app/Contents/MacOS/launcher" ]]
 fi
 
 echo "Regression checks passed."

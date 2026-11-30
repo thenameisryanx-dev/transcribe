@@ -23,8 +23,8 @@ final class UpdateCheckerTests: XCTestCase {
           "tag_name": "v1.1.0",
           "html_url": "https://github.com/example/releases/tag/v1.1.0",
           "assets": [
-            {"name": "Lecture-Transcribe-1.1.0-x86_64.dmg", "browser_download_url": "https://example.com/x86.dmg"},
-            {"name": "Lecture-Transcribe-1.1.0-arm64.dmg", "browser_download_url": "https://example.com/arm.dmg"}
+            {"name": "Hearsay-1.1.0-x86_64.dmg", "browser_download_url": "https://example.com/x86.dmg"},
+            {"name": "Hearsay-1.1.0-arm64.dmg", "browser_download_url": "https://example.com/arm.dmg"}
           ]
         }
         """

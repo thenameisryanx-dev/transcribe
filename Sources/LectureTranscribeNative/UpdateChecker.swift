@@ -115,7 +115,7 @@ final class UpdateChecker: ObservableObject {
             guard let fraction else { return "Downloading \(version)…" }
             return "Downloading \(version)… \(Int((fraction * 100).rounded()))%"
         case .installing:
-            return "Installing… Lecture Transcribe will reopen in a moment."
+            return "Installing… Hearsay will reopen in a moment."
         case .failed(let message):
             return "Couldn't install the update. \(message)"
         }

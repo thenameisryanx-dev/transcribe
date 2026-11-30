@@ -963,7 +963,7 @@ private struct HowToGuideOverlay: View {
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("How to Use Lecture Transcribe")
+                    Text("How to Use Hearsay")
                         .font(.headline)
                     Text(step.title)
                         .font(.title3.weight(.semibold))

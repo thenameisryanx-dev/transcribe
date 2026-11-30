@@ -12,10 +12,10 @@ How to build the app into a `.dmg` and publish it so other people (and the in-ap
 Release from `main`, with everything you want to ship merged.
 
 1. Bump the number in `VERSION` (for example `1.0.0` → `1.1.0`) and commit.
-2. Build the DMG: `./build_macos_dmg.sh` → `dist/Lecture-Transcribe-<version>-<arch>.dmg`.
+2. Build the DMG: `./build_macos_dmg.sh` → `dist/Hearsay-<version>-<arch>.dmg`.
 3. Publish it: `./scripts/publish_release.sh`. This pushes the current branch and creates GitHub Release `v<version>` with the DMG attached and FFmpeg credits in the notes. It refuses to run if you have uncommitted changes or the release already exists.
 
-On launch, installed copies check the latest GitHub Release. If it is newer, they show a banner with a **Download** button that downloads the DMG for their Mac. Settings → About shows the installed version and has a **Check for Updates** button. Builds run from source (`Open Lecture Transcribe.command`) skip the check.
+On launch, installed copies check the latest GitHub Release. If it is newer, they show a banner with a **Download** button that downloads the DMG for their Mac. Settings → About shows the installed version and has a **Check for Updates** button. Builds run from source (`Open Hearsay.command`) skip the check.
 
 To install the update, they open the new DMG, drag the app into Applications and choose **Replace**, then repeat the **Open Anyway** step once. Settings, run history and the saved API key are kept.
 
@@ -24,16 +24,16 @@ To install the update, they open the new DMG, drag the app into Applications and
 Nothing needs to be installed first (no Homebrew, ffmpeg or Xcode); everything ships inside the app.
 
 1. Open the DMG.
-2. Drag `Lecture Transcribe.app` to `Applications`.
+2. Drag `Hearsay.app` to `Applications`.
 3. Open the app. Because it is not notarized, macOS blocks the first launch:
    - Click **Done** on the "could not verify" dialog.
-   - Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to Lecture Transcribe.
+   - Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to Hearsay.
    - Confirm with their password. Later launches open normally.
 4. Enter their OpenAI API key when prompted.
 
 ## Build options
 
-`./build_macos_dmg.sh` builds a DMG with the standard drag-to-Applications layout: `Lecture Transcribe.app` and an `Applications` alias.
+`./build_macos_dmg.sh` builds a DMG with the standard drag-to-Applications layout: `Hearsay.app` and an `Applications` alias.
 
 - Plain DMG without the custom layout: `USE_CREATE_DMG=0 ./build_macos_dmg.sh`
 - Re-wrap an app that is already built, without rebuilding: `SKIP_BUILD=1 ./build_macos_dmg.sh`
