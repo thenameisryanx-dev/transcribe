@@ -105,7 +105,8 @@ final class ListenBenchmarkTests: XCTestCase {
     /// Makes the same 48 sentences 8, 16, 24 and 32 at a time (48 splits evenly into each, so no size ends on a
     /// small leftover batch), longest first as Listen does, and prints how fast each
     /// is and the most GPU memory it used: where making more at once stops paying off on this Mac. Only prints; set
-    /// LISTEN_BATCH_SWEEP=1 as well, since it takes a few minutes.
+    /// LISTEN_BATCH_SWEEP=1 as well, since it takes a few minutes. LISTEN_SWEEP_SIZES ("24,64,96") and
+    /// LISTEN_SWEEP_COUNT (how many sentences) try other sizes.
     func testHowManyAtOnceStopsPayingOff() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard environment["LISTEN_BENCHMARK"] == "1", environment["LISTEN_BATCH_SWEEP"] == "1" else {
@@ -113,7 +114,9 @@ final class ListenBenchmarkTests: XCTestCase {
         }
         try XCTSkipUnless(SpeechModelFiles.isDownloaded(), "The Qwen3-TTS models aren't downloaded.")
         let source = (ReadingDocument(text: Self.longerText).sentences + ReadingDocument(text: Self.text).sentences).map(\.spokenText)
-        let sentences = (0..<48).map { source[$0 % source.count] }
+        let sizes = environment["LISTEN_SWEEP_SIZES"].map { $0.split(separator: ",").compactMap { Int($0) } } ?? [8, 16, 24, 32]
+        let count = environment["LISTEN_SWEEP_COUNT"].flatMap { Int($0) } ?? 48
+        let sentences = (0..<count).map { source[$0 % source.count] }
             .sorted { $0.count > $1.count }
         let model = try await Qwen3TTSModel.fromPretrained(
             modelId: SpeechModelFiles.ttsModelID,
@@ -123,14 +126,15 @@ final class ListenBenchmarkTests: XCTestCase {
         )
         print("BENCH sweep: \(sentences.count) sentences, \(ProcessInfo.processInfo.physicalMemory / 1_073_741_824) GB, "
             + "\(ListenVoiceModel.gpuCoreCount() ?? 0) GPU cores")
-        for atOnce in [8, 16, 24, 32] {
-            _ = try model.synthesizeVoiceBatch(texts: Array(repeating: "Warming up.", count: atOnce), language: "english", speaker: "ryan")
+        let instruction = Qwen3Synthesizer.instruction
+        for atOnce in sizes {
+            _ = try model.synthesizeVoiceBatch(texts: Array(repeating: "Warming up.", count: atOnce), language: "english", speaker: "ryan", instruct: instruction)
             Memory.peakMemory = 0
             let start = Date()
             var audioSeconds = 0.0
             for batch in stride(from: 0, to: sentences.count, by: atOnce) {
                 let texts = Array(sentences[batch..<min(batch + atOnce, sentences.count)])
-                audioSeconds += try model.synthesizeVoiceBatch(texts: texts, language: "english", speaker: "ryan")
+                audioSeconds += try model.synthesizeVoiceBatch(texts: texts, language: "english", speaker: "ryan", instruct: instruction)
                     .reduce(0) { $0 + Double($1.count) / 24_000 }
             }
             let time = Date().timeIntervalSince(start)
