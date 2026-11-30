@@ -281,3 +281,49 @@ final class UpdateInstallerTests: XCTestCase {
         return text
     }
 }
+
+/// A copy installed as Lecture Transcribe (and updated in place, under that file name) takes the name Hearsay.app
+/// as it quits.
+final class AppBundleNameTests: XCTestCase {
+    private var folder: URL!
+
+    override func setUpWithError() throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    private func makeApp(named name: String) throws -> URL {
+        let app = folder.appendingPathComponent(name, isDirectory: true)
+        try FileManager.default.createDirectory(at: app.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+        try Data("app".utf8).write(to: app.appendingPathComponent("Contents/marker"))
+        return app
+    }
+
+    func testAnAppNamedTheOldWayIsRenamedWithItsContents() throws {
+        let old = try makeApp(named: "Lecture Transcribe.app")
+        let renamed = AppBundleName.renameIfNeeded(old)
+        XCTAssertEqual(renamed.lastPathComponent, "Hearsay.app")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
+        XCTAssertEqual(try String(contentsOf: renamed.appendingPathComponent("Contents/marker"), encoding: .utf8), "app")
+    }
+
+    func testAHearsayAlreadyBesideItIsLeftAlone() throws {
+        let old = try makeApp(named: "Lecture Transcribe.app")
+        _ = try makeApp(named: "Hearsay.app")
+        XCTAssertEqual(AppBundleName.renameIfNeeded(old), old)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: old.path))
+    }
+
+    func testOtherNamesAndTemporaryLocationsAreLeftAlone() throws {
+        let hearsay = try makeApp(named: "Hearsay.app")
+        XCTAssertNil(AppBundleName.renamedURL(for: hearsay))
+        let mine = try makeApp(named: "My Transcriber.app")
+        XCTAssertNil(AppBundleName.renamedURL(for: mine))
+        let translocated = URL(fileURLWithPath: "/private/var/folders/xy/T/AppTranslocation/ABC/d/Lecture Transcribe.app")
+        XCTAssertNil(AppBundleName.renamedURL(for: translocated))
+    }
+}

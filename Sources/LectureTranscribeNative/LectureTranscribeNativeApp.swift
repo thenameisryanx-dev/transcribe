@@ -31,6 +31,13 @@ final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        // A copy installed as Lecture Transcribe takes the new name on its way out (`AppBundleName`).
+        if !AppBundleName.isReplacingApp, Bundle.main.bundleURL.pathExtension == "app" {
+            AppBundleName.renameIfNeeded(Bundle.main.bundleURL)
+        }
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         shouldTerminateAfterLastWindowClosed?() ?? true
     }

@@ -4,7 +4,7 @@ The app is a single native SwiftUI program: it does the audio work through the b
 
 ## Module overview
 - `Sources/LectureTranscribeNative/` (SwiftUI app)
-  - App entry point and window (`LectureTranscribeNativeApp.swift`)
+  - App entry point and window (`LectureTranscribeNativeApp.swift`); a copy installed as Lecture Transcribe renames its file to Hearsay.app as it quits (`AppBundleName.swift`)
   - Sidebar and pane navigation: Transcribe, Tracks, Listen, Runs, Settings (`RootView.swift`)
   - Transcribe pane (`TranscribePaneView.swift`)
   - Tracks pane and its state (`TracksPaneView.swift`, `TrackEditor.swift`); listing and saving a video's tracks (`TrackFiles.swift`)
