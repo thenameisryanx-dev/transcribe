@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-APP_NAME="Lecture Transcribe"
+APP_NAME="Hearsay"
 BUNDLE_ID="com.ryanxu.lecturetranscribe"
 NATIVE_BINARY_NAME="LectureTranscribeNative"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -34,7 +34,7 @@ if [[ ! "$APP_VERSION" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
   echo "VERSION must contain a dotted number like 1.2.0 (found: '$APP_VERSION')."
   exit 1
 fi
-DMG_PATH="$DIST_DIR/Lecture-Transcribe-${APP_VERSION}-${ARCH}.dmg"
+DMG_PATH="$DIST_DIR/Hearsay-${APP_VERSION}-${ARCH}.dmg"
 SKIP_BUILD="${SKIP_BUILD:-0}"
 USE_CREATE_DMG="${USE_CREATE_DMG:-1}"
 DMG_WINDOW_WIDTH=760
@@ -315,7 +315,7 @@ create_dmg_with_finder_layout() {
 
 create_dmg_with_native_layout() {
   local dmg_background="${1:-}"
-  local rw_dmg="$DIST_DIR/.Lecture-Transcribe-${DATE_TAG}-${ARCH}-rw.dmg"
+  local rw_dmg="$DIST_DIR/.Hearsay-${DATE_TAG}-${ARCH}-rw.dmg"
   local attach_output=""
   local device=""
   local mount_point=""

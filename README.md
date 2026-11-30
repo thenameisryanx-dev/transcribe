@@ -1,4 +1,4 @@
-# Lecture Transcribe
+# Hearsay
 
 A Mac app that turns lecture recordings (audio or video) into text transcripts or subtitles, using OpenAI's transcription models.
 
@@ -16,10 +16,10 @@ A Mac app that turns lecture recordings (audio or video) into text transcripts o
 ## Install
 
 1. Download the `.dmg` for your Mac from the [latest release](https://github.com/thenameisryanx-dev/transcribe/releases/latest). Use `arm64` for Apple Silicon (M1 and later).
-2. Open it and drag **Lecture Transcribe** into **Applications**.
+2. Open it and drag **Hearsay** into **Applications**.
 3. Open the app. The app is not notarized by Apple, so macOS blocks the first launch:
    - Click **Done** on the "could not verify" dialog.
-   - Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to Lecture Transcribe.
+   - Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to Hearsay.
    - Enter your password. After this the app opens normally.
 4. Enter an [OpenAI API key](https://platform.openai.com/api-keys) when asked. You can save it in the macOS keychain so you only enter it once.
 
@@ -32,6 +32,7 @@ Transcription is billed by OpenAI to your API key, per minute of audio. The mode
 ## Where files go
 
 - Transcripts and subtitles are saved to your Downloads folder by default. You can change the folder in the app.
+- Hearsay was called Lecture Transcribe before 1.7.0, so its folders keep that name and an update from an older version keeps your history, settings and downloaded voice.
 - Temporary audio chunks go in `~/Library/Caches/LectureTranscribe`.
 - Listen's voice models (about 6.2 GB) go in `~/Library/Application Support/LectureTranscribe/SpeechModels`, and the speech it has already read in `~/Library/Caches/LectureTranscribe/listen_audio` (removed after a month unheard). Settings ▸ Listen shows both and can delete them.
 - If a run fails or you cancel it, the chunks that finished are saved there too. Run it again (or click **Re-run** in Runs) with the same settings and only the unfinished chunks are sent, so you aren't charged twice. Saved chunks are deleted once the run succeeds, or after 7 days.

@@ -86,7 +86,7 @@ struct RootView: View {
                 .frame(width: 420)
                 .padding(20)
         }
-        .alert("Lecture Transcribe", isPresented: $viewModel.showingErrorAlert) {
+        .alert("Hearsay", isPresented: $viewModel.showingErrorAlert) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(viewModel.errorMessage)
@@ -104,7 +104,7 @@ private struct UpdateBannerView: View {
             case .idle:
                 Image(systemName: "arrow.down.circle.fill")
                     .foregroundStyle(.tint)
-                Text("Lecture Transcribe \(update.version) is available.")
+                Text("Hearsay \(update.version) is available.")
                 Spacer()
                 Button("Later") {
                     updateChecker.dismissBanner()
@@ -121,7 +121,7 @@ private struct UpdateBannerView: View {
             case .downloading(let fraction):
                 Image(systemName: "arrow.down.circle.fill")
                     .foregroundStyle(.tint)
-                Text("Downloading Lecture Transcribe \(update.version)…")
+                Text("Downloading Hearsay \(update.version)…")
                 ProgressView(value: fraction, total: 1)
                     .frame(maxWidth: 200)
                 Spacer()
@@ -131,14 +131,14 @@ private struct UpdateBannerView: View {
             case .installing:
                 ProgressView()
                     .controlSize(.small)
-                Text("Installing \(update.version)… Lecture Transcribe will reopen in a moment.")
+                Text("Installing \(update.version)… Hearsay will reopen in a moment.")
                 Spacer()
             case .failed(let message):
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.yellow)
                 Text("Couldn't install \(update.version). \(message)")
                     .lineLimit(2)
-                    .help("To update by hand: download it, quit Lecture Transcribe (⌘Q), then drag the new version into Applications and choose Replace.")
+                    .help("To update by hand: download it, quit Hearsay (⌘Q), then drag the new version into Applications and choose Replace.")
                 Spacer()
                 Button("Later") {
                     updateChecker.dismissBanner()
@@ -288,7 +288,7 @@ private struct SettingsPaneView: View {
                 Text("About")
             } footer: {
                 Text("Install and Relaunch downloads the new version, replaces this copy, and reopens the app. "
-                    + "To update by hand instead, download it, quit Lecture Transcribe (⌘Q), then drag the new version "
+                    + "To update by hand instead, download it, quit Hearsay (⌘Q), then drag the new version "
                     + "into Applications and choose Replace. Your settings, run history, and API key are kept.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)

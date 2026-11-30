@@ -38,7 +38,7 @@ final class UpdateInstallerTests: XCTestCase {
         let translocated = URL(fileURLWithPath: "/private/var/folders/xy/T/AppTranslocation/ABC/d/Lecture Transcribe.app")
         XCTAssertEqual(
             UpdateInstaller.reasonCannotInstall(appURL: translocated),
-            "macOS is running this copy from a temporary location. Move Lecture Transcribe into Applications first."
+            "macOS is running this copy from a temporary location. Move Hearsay into Applications first."
         )
     }
 
@@ -56,7 +56,7 @@ final class UpdateInstallerTests: XCTestCase {
     func testHelperWaitsForAppToQuitThenSwapsAndRelaunches() throws {
         let target = try makeFolderApp(named: "Lecture Transcribe.app", marker: "old")
         let work = try UpdateInstaller.makeWorkDirectory()
-        let newApp = try makeFolderApp(named: "Lecture Transcribe.app", marker: "new", in: work.appendingPathComponent("new"))
+        let newApp = try makeFolderApp(named: "Hearsay.app", marker: "new", in: work.appendingPathComponent("new"))
         let failureFile = tempDirectory.appendingPathComponent("failure.txt")
         let relaunchLog = tempDirectory.appendingPathComponent("relaunched.txt")
 
@@ -87,7 +87,7 @@ final class UpdateInstallerTests: XCTestCase {
     func testHelperKeepsOldAppAndReportsWhyWhenSwapFails() throws {
         let target = try makeFolderApp(named: "Lecture Transcribe.app", marker: "old")
         let work = try UpdateInstaller.makeWorkDirectory()
-        let missingNewApp = work.appendingPathComponent("new/Lecture Transcribe.app")
+        let missingNewApp = work.appendingPathComponent("new/Hearsay.app")
         let failureFile = tempDirectory.appendingPathComponent("failure.txt")
         let relaunchLog = tempDirectory.appendingPathComponent("relaunched.txt")
 
@@ -176,7 +176,7 @@ final class UpdateInstallerTests: XCTestCase {
         XCTAssertThrowsError(try UpdateInstaller.stageApp(
             fromDMG: dmg, bundleIdentifier: "com.example.other", expectedVersion: AppVersion("2.0")!, workDirectory: work
         )) { error in
-            XCTAssertEqual(error.localizedDescription, "The download doesn't contain Lecture Transcribe.")
+            XCTAssertEqual(error.localizedDescription, "The download doesn't contain Hearsay.")
         }
         XCTAssertFalse(try isMounted(work.appendingPathComponent("mount")), "The DMG should be ejected after a failure too.")
     }

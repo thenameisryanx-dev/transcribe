@@ -9,7 +9,7 @@ cd "$ROOT_DIR"
 
 VERSION="$(tr -d '[:space:]' < VERSION)"
 TAG="v$VERSION"
-DMG="dist/Lecture-Transcribe-$VERSION-$(uname -m).dmg"
+DMG="dist/Hearsay-$VERSION-$(uname -m).dmg"
 
 if ! command -v gh >/dev/null 2>&1; then
   echo "The GitHub CLI (gh) is required: https://cli.github.com" >&2
@@ -38,12 +38,12 @@ else
   FFMPEG_LICENSE="[GNU GPL v2 or later](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html)"
 fi
 CREDITS="### Credits
-Lecture Transcribe bundles [FFmpeg](https://ffmpeg.org) $FFMPEG_VERSION (static macOS build from [martin-riedl.de](https://ffmpeg.martin-riedl.de)), licensed under the $FFMPEG_LICENSE. FFmpeg source code: https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz"
+Hearsay bundles [FFmpeg](https://ffmpeg.org) $FFMPEG_VERSION (static macOS build from [martin-riedl.de](https://ffmpeg.martin-riedl.de)), licensed under the $FFMPEG_LICENSE. FFmpeg source code: https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz"
 
 git push origin HEAD
 gh release create "$TAG" "$DMG" \
   --target "$(git rev-parse HEAD)" \
-  --title "Lecture Transcribe $VERSION" \
+  --title "Hearsay $VERSION" \
   --notes "$CREDITS" \
   --generate-notes
 

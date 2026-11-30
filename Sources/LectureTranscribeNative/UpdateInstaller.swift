@@ -27,7 +27,7 @@ enum UpdateInstaller {
             return "This copy of the app isn't a packaged app."
         }
         if appURL.path.contains("/AppTranslocation/") {
-            return "macOS is running this copy from a temporary location. Move Lecture Transcribe into Applications first."
+            return "macOS is running this copy from a temporary location. Move Hearsay into Applications first."
         }
         let folder = appURL.deletingLastPathComponent()
         guard fileManager.isWritableFile(atPath: folder.path), fileManager.isWritableFile(atPath: appURL.path) else {
@@ -92,7 +92,7 @@ enum UpdateInstaller {
         guard let appInDMG = candidates.first(where: {
             $0.pathExtension == "app" && infoValue("CFBundleIdentifier", ofAppAt: $0) == bundleIdentifier
         }) else {
-            throw UpdateInstallError("The download doesn't contain Lecture Transcribe.")
+            throw UpdateInstallError("The download doesn't contain Hearsay.")
         }
         try validateApp(at: appInDMG, bundleIdentifier: bundleIdentifier, expectedVersion: expectedVersion)
 
@@ -106,7 +106,7 @@ enum UpdateInstaller {
     /// Checks that the app at `appURL` is this app, at `expectedVersion`, and that its files match its signature.
     static func validateApp(at appURL: URL, bundleIdentifier: String, expectedVersion: AppVersion) throws {
         guard infoValue("CFBundleIdentifier", ofAppAt: appURL) == bundleIdentifier else {
-            throw UpdateInstallError("The download doesn't contain Lecture Transcribe.")
+            throw UpdateInstallError("The download doesn't contain Hearsay.")
         }
         guard let versionString = infoValue("CFBundleShortVersionString", ofAppAt: appURL),
               let version = AppVersion(versionString),
