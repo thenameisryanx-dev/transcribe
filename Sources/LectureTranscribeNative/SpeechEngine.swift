@@ -1,3 +1,4 @@
+import Accelerate
 import AudioCommon
 import Foundation
 import IOKit
@@ -78,7 +79,7 @@ enum ListenLanguage: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// The voice model Listen reads with: Qwen3-TTS 0.6B CustomVoice on the GPU (MLX), timed by Qwen3-ForcedAligner.
+/// The voice model Listen reads with: Qwen3-TTS 1.7B CustomVoice on the GPU (MLX), timed by Qwen3-ForcedAligner.
 enum ListenVoiceModel {
     static let displayName = "Qwen3-TTS"
     static let defaultVoiceID = "ryan"
@@ -95,7 +96,7 @@ enum ListenVoiceModel {
                            SpeechModelFiles.listenerModelID]
 
     /// What its downloads add up to, for telling people before they start.
-    static let approximateDownloadSize: Int64 = 4_200_000_000
+    static let approximateDownloadSize: Int64 = 6_220_000_000
 
     /// How many sentences it makes at once on this Mac, by its GPU and memory. Making more at once is faster until
     /// the GPU is full, and each extra sentence needs little memory beside the model's own 3.8 GB. Measured on a
@@ -165,7 +166,9 @@ struct ListenVoice: Identifiable, Hashable, Sendable {
 /// Where the downloaded speech models live: `~/Library/Application Support/LectureTranscribe/SpeechModels`. Not in
 /// Caches, so macOS never clears a multi-gigabyte download on its own.
 enum SpeechModelFiles {
-    static let ttsModelID = "aufklarer/Qwen3-TTS-12Hz-0.6B-CustomVoice-MLX-bf16"
+    /// The 1.7B voice, unquantized. The 0.6B one it replaced read now and then in an odd tone (pleading, breathy) from
+    /// sentence to sentence, and can't be told how to read: only the 1.7B models were trained with an instruction.
+    static let ttsModelID = "mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16"
     static let ttsTokenizerID = "Qwen/Qwen3-TTS-Tokenizer-12Hz"
     static let alignerModelID = "aufklarer/Qwen3-ForcedAligner-0.6B-4bit"
     /// Qwen3-ASR, which listens to each sentence the voice makes so one that came out as something else is made again.
@@ -362,12 +365,17 @@ enum SpeechEngineError: LocalizedError {
     }
 }
 
-/// Qwen3-TTS 0.6B CustomVoice: nine built-in voices, ten languages, 24 kHz audio.
+/// Qwen3-TTS 1.7B CustomVoice: nine built-in voices, ten languages, 24 kHz audio, told how to read (`instruction`).
 final class Qwen3Synthesizer: SpeechSynthesizer, @unchecked Sendable {
-    /// `whole-text` marks speech made with each sentence's whole text in the prompt and no instruction, and
-    /// `whole-decode` speech decoded in one pass, both as Qwen's own code does, so sentences saved before (fed a word
-    /// at a time and read word by word, or missing a little at every 2-second seam) are made again.
-    let identifier = "qwen3-tts|\(SpeechModelFiles.ttsModelID)|whole-text|whole-decode"
+    /// How every sentence is read. Each sentence is made on its own, with no memory of the one before, so without
+    /// this the voice picked a mood for each: now and then pleading or breathy in the middle of a calm reading.
+    static let instruction = "Read this aloud like a calm, clear lecturer: an even, neutral tone and a steady pace."
+
+    /// `whole-text` marks speech made with each sentence's whole text in the prompt, and `whole-decode` speech decoded
+    /// in one pass, both as Qwen's own code does, so sentences saved before (fed a word at a time and read word by
+    /// word, or missing a little at every 2-second seam) are made again. The instruction is part of it too, so
+    /// changing it makes the speech again.
+    let identifier = "qwen3-tts|\(SpeechModelFiles.ttsModelID)|whole-text|whole-decode|\(Qwen3Synthesizer.instruction)"
     /// Unloaded before it's dropped: its audio decoder's compiled pass keeps the decoder, and its half a gigabyte of
     /// weights, alive after the model is gone.
     private let box = ModelBox<Qwen3TTSModel>(free: { $0.unload() })
@@ -392,7 +400,9 @@ final class Qwen3Synthesizer: SpeechSynthesizer, @unchecked Sendable {
         let box = box
         let made = try await onMLXQueue { isCancelled in
             guard let model = box.value else { throw SpeechEngineError.notLoaded }
-            return try model.synthesizeVoiceBatch(texts: texts, language: language.rawValue, speaker: voice) {
+            return try model.synthesizeVoiceBatch(
+                texts: texts, language: language.rawValue, speaker: voice, instruct: Self.instruction
+            ) {
                 if isCancelled() { throw CancellationError() }
             }
         }
@@ -534,19 +544,51 @@ enum SpeechCheck {
         return previous[b.count]
     }
 
-    /// Samples that jump from the one before by more than a quarter of full scale and half the take's peak: speech
-    /// moves far less than that from one sample to the next, so each is a click.
+    /// Samples that jump from the one before by more than a quarter of full scale and half the take's peak, and by
+    /// several times more than the samples around them do: a click stands alone in smooth speech. The hiss of an "s"
+    /// or "t" swings as far from sample to sample for a few milliseconds on end; the 1.7B voice's crisper consonants
+    /// made a jump-size rule alone take nearly half its clean sentences for crackles.
     static func clicks(in samples: [Float]) -> Int {
         guard samples.count > 1 else { return 0 }
         var peak: Float = 0
-        for sample in samples { peak = max(peak, abs(sample)) }
+        vDSP_maxmgv(samples, 1, &peak, vDSP_Length(samples.count))
         let threshold = max(0.25, peak * 0.5)
+        // Each sample's step from the one before (Accelerate, since the app runs as a debug build from source).
+        var steps = [Float](repeating: 0, count: samples.count - 1)
+        samples.withUnsafeBufferPointer { buffer in
+            vDSP_vsub(buffer.baseAddress!, 1, buffer.baseAddress! + 1, 1, &steps, 1, vDSP_Length(samples.count - 1))
+        }
+        var largest: Float = 0
+        vDSP_maxmgv(steps, 1, &largest, vDSP_Length(steps.count))
+        guard largest > threshold else { return 0 }
         var count = 0
-        for index in 1..<samples.count where abs(samples[index] - samples[index - 1]) > threshold {
-            count += 1
+        steps.withUnsafeBufferPointer { buffer in
+            let base = buffer.baseAddress!
+            func squared(_ range: Range<Int>) -> Float {
+                guard !range.isEmpty else { return 0 }
+                var sum: Float = 0
+                vDSP_svesq(base + range.lowerBound, 1, &sum, vDSP_Length(range.count))
+                return sum
+            }
+            for index in steps.indices where abs(steps[index]) > threshold {
+                // The steps within 2 ms either side (at 24 kHz), leaving out the jump and the step just before and
+                // after it.
+                let low = max(0, index - clickNeighbourhood)
+                let high = min(steps.count, index + clickNeighbourhood + 1)
+                let gapLow = max(low, index - 1)
+                let gapHigh = min(high, index + 2)
+                let around = squared(low..<gapLow) + squared(gapHigh..<high)
+                let others = (gapLow - low) + (high - gapHigh)
+                let typical = (around / Float(max(others, 1))).squareRoot()
+                if abs(steps[index]) > Float(clickStandout) * typical { count += 1 }
+            }
         }
         return count
     }
+
+    /// How many samples either side a jump is compared with, and how many times bigger than their steps it must be.
+    static let clickNeighbourhood = 48
+    static let clickStandout = 4.0
 }
 
 /// Speaks sentences and times their words: the voice makes the audio, several sentences at once, and the aligner
@@ -561,9 +603,10 @@ struct SentenceSpeaker: Sendable {
     /// Part of the key sentences are saved under. `spoken-numbers` marks speech made with numbers written out as
     /// words (`SpokenNumbers`), so sentences saved before, with numbers that were never highlighted in time, are
     /// made again; `listened` marks speech checked by the listener, so takes saved unchecked (a sentence moaned or
-    /// made up, played every time after) are made again too.
+    /// made up, played every time after) are made again too; `even-tone` marks speech kept for its pitch and pace and
+    /// brought to one loudness, and `paced` speech with drawn-out takes sped up to the usual pace (`SpeechTone`).
     var identifier: String {
-        "\(synthesizer.identifier)+\(aligner.identifier)+spoken-numbers" + (listener == nil ? "" : "+listened")
+        "\(synthesizer.identifier)+\(aligner.identifier)+spoken-numbers+even-tone+paced" + (listener == nil ? "" : "+listened")
     }
 
     /// How many more times a sentence that came out wrong (`SpeechCheck`) is made, keeping the best take.
@@ -575,9 +618,15 @@ struct SentenceSpeaker: Sendable {
         guard audio.count == sentences.count else { throw SpeechEngineError.noAudio }
         // Sentences that came out wrong are made again together, and the take with the fewest faults is kept.
         let wordCounts = texts.map { $0.split(whereSeparator: \.isWhitespace).count }
+        // A take in an odd tone shows as a pitch, or a pace, well off the voice's usual one in this batch (`SpeechTone`).
+        let syllables = texts.map { SpeechTone.syllables(in: $0, language: language) }
+        let pitches = audio.map { SpeechTone.medianPitch(of: $0.samples, sampleRate: $0.sampleRate) }
+        var paces = audio.indices.map { SpeechTone.pace(of: audio[$0].samples, sampleRate: audio[$0].sampleRate, syllables: syllables[$0]) }
+        let usual = UsualDelivery(pitch: SpeechTone.usualPitch(of: pitches), pace: SpeechTone.usualPace(of: paces))
         var faults: [Int] = []
         for index in audio.indices {
-            faults.append(try await self.faults(in: audio[index], text: texts[index], words: wordCounts[index], language: language))
+            faults.append(try await self.faults(in: audio[index], pitch: pitches[index], pace: paces[index], usual: usual,
+                                                text: texts[index], words: wordCounts[index], language: language))
         }
         for _ in 0..<Self.retries {
             let redo = faults.indices.filter { faults[$0] > 0 }
@@ -586,10 +635,14 @@ struct SentenceSpeaker: Sendable {
             let again = try await synthesizer.synthesize(redo.map { texts[$0] }, voice: voice, language: language)
             guard again.count == redo.count else { break }
             for (take, index) in zip(again, redo) {
-                let takeFaults = try await self.faults(in: take, text: texts[index], words: wordCounts[index], language: language)
+                let pitch = SpeechTone.medianPitch(of: take.samples, sampleRate: take.sampleRate)
+                let pace = SpeechTone.pace(of: take.samples, sampleRate: take.sampleRate, syllables: syllables[index])
+                let takeFaults = try await self.faults(in: take, pitch: pitch, pace: pace, usual: usual,
+                                                       text: texts[index], words: wordCounts[index], language: language)
                 if takeFaults < faults[index] {
                     audio[index] = take
                     faults[index] = takeFaults
+                    paces[index] = pace
                 }
             }
         }
@@ -602,6 +655,10 @@ struct SentenceSpeaker: Sendable {
                 // (its words are highlighted in turn) rather than losing the whole document over it.
                 speech.samples = [Float](repeating: 0, count: speech.sampleRate / 2)
             }
+            // A take still drawn out is sped up to the usual pace, and every sentence is brought to one loudness, so
+            // none drags or stands out louder or quieter than the one before.
+            speech.samples = SpeechTone.paced(speech.samples, sampleRate: speech.sampleRate, pace: paces[index], usual: usual.pace)
+            speech.samples = SpeechTone.leveled(speech.samples, sampleRate: speech.sampleRate)
             // A sentence still plays if timing fails; its words are then spread over it by length.
             let aligned = (try? await aligner.align(samples: speech.samples, sampleRate: speech.sampleRate, text: texts[index], language: language)) ?? []
             spoken.append(SpokenSentence(
@@ -613,19 +670,30 @@ struct SentenceSpeaker: Sendable {
         return spoken
     }
 
-    /// How wrong a take is: how it sounds (`SpeechCheck.faults`) and, with a listener, how far what it says is from
-    /// `text`. A take that babbled to its cap or said nothing isn't listened to; it's already as bad as it gets.
-    private func faults(in speech: SynthesizedSpeech, text: String, words: Int, language: ListenLanguage) async throws -> Int {
+    /// The voice's usual pitch and pace in a batch, which each take is held to.
+    private struct UsualDelivery {
+        var pitch: Double?
+        var pace: Double?
+    }
+
+    /// How wrong a take is: how it sounds (`SpeechCheck.faults`), how far its pitch and pace are from the voice's
+    /// usual ones (`SpeechTone`) and, with a listener, how far what it says is from `text`. A take that babbled to its
+    /// cap or said nothing isn't judged further; it's already as bad as it gets.
+    private func faults(in speech: SynthesizedSpeech, pitch: Double?, pace: Double?, usual: UsualDelivery, text: String,
+                        words: Int, language: ListenLanguage) async throws -> Int {
         let sound = SpeechCheck.faults(in: speech, words: words)
-        guard let listener, sound < 1_000 else { return sound }
+        guard sound < 1_000 else { return sound }
+        let judged = sound + SpeechTone.pitchFaults(pitch: pitch, usual: usual.pitch)
+            + SpeechTone.paceFaults(pace: pace, usual: usual.pace)
+        guard let listener else { return judged }
         do {
             let heard = try await listener.transcribe(samples: speech.samples, sampleRate: speech.sampleRate, language: language)
-            return sound + SpeechCheck.mismatch(heard: heard, expected: text, language: language)
+            return judged + SpeechCheck.mismatch(heard: heard, expected: text, language: language)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             // The listener failing is no reason to lose the sentence: it's judged on how it sounds alone.
-            return sound
+            return judged
         }
     }
 

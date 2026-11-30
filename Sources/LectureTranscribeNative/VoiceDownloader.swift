@@ -30,7 +30,7 @@ struct SpeechModelBundle: Sendable {
         SpeechModelBundle(
             id: SpeechModelFiles.ttsModelID,
             extraFiles: ["merges.txt", "tokenizer_config.json", "vocab.json"],
-            approximateBytes: 1_822_000_000
+            approximateBytes: 3_838_000_000
         ),
         SpeechModelBundle(id: SpeechModelFiles.ttsTokenizerID, extraFiles: [], approximateBytes: 682_300_000),
         SpeechModelBundle(

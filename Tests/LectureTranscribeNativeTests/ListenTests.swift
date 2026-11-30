@@ -56,10 +56,11 @@ final class FakeSynthesizer: SpeechSynthesizer, @unchecked Sendable {
     }
 }
 
-/// A voice whose takes are given in advance, batch by batch: clean, crackling or babbling. Records what each batch
-/// was asked to say.
+/// A voice whose takes are given in advance, batch by batch: clean, crackling, babbling, in a voice seven semitones up
+/// (`high`), or drawn out at half the pace (`slow`). A clean take lasts as long as its sentence takes to say at 3.4
+/// syllables a second. Records what each batch was asked to say.
 final class ScriptedSynthesizer: SpeechSynthesizer, @unchecked Sendable {
-    enum Take { case clean, crackle, babble }
+    enum Take { case clean, crackle, babble, high, slow }
     let identifier = "scripted-voice"
     private let lock = NSLock()
     private var takes: [[Take]]
@@ -80,8 +81,10 @@ final class ScriptedSynthesizer: SpeechSynthesizer, @unchecked Sendable {
         return texts.indices.map { index in
             let take = batch.indices.contains(index) ? batch[index] : .clean
             let rate = 24_000
-            let seconds = take == .babble ? 30.0 : 1.0
-            var samples = (0..<Int(seconds * Double(rate))).map { Float(sin(Double($0) * 2 * .pi * 220 / Double(rate)) * 0.5) }
+            let natural = max(Double(SpeechTone.syllables(in: texts[index], language: .english)) / 3.4, 1)
+            let seconds = take == .babble ? 30.0 : (take == .slow ? natural * 2 : natural)
+            let pitch = take == .high ? 330.0 : 220.0
+            var samples = (0..<Int(seconds * Double(rate))).map { Float(sin(Double($0) * 2 * .pi * pitch / Double(rate)) * 0.5) }
             if take == .crackle {
                 for at in stride(from: 1_000, to: samples.count - 1, by: 1_000) { samples[at] = -samples[at - 1] - 0.4 }
             }
@@ -932,6 +935,14 @@ final class SentenceSpeakerTests: XCTestCase {
         for at in stride(from: 1_000, to: 21_000, by: 1_000) { crackle[at] = -crackle[at - 1] - 0.4 }
         XCTAssertGreaterThan(SpeechCheck.clicks(in: crackle), SpeechCheck.allowedClicks)
         XCTAssertGreaterThan(SpeechCheck.faults(in: SynthesizedSpeech(samples: crackle, sampleRate: 24_000), words: 2), 0)
+        // The hiss of an "s" jumps as far from sample to sample, but all through it, so none of it is a click.
+        var hiss = tone
+        var seed: UInt32 = 12_345
+        for at in 6_000..<6_240 {
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            hiss[at] = (Float(seed >> 8) / Float(1 << 24) * 2 - 1) * 0.35
+        }
+        XCTAssertEqual(SpeechCheck.clicks(in: hiss), 0)
         // Ten seconds for two words is babbling; nothing at all is a fault too.
         let long = [Float](repeating: 0.1, count: 240_000)
         XCTAssertGreaterThan(SpeechCheck.faults(in: SynthesizedSpeech(samples: long, sampleRate: 24_000), words: 2), 0)
@@ -1180,5 +1191,157 @@ final class ListeningBackTests: XCTestCase {
     func testTheListenerIsDownloadedWithTheVoice() {
         XCTAssertTrue(ListenVoiceModel.modelIDs.contains(SpeechModelFiles.listenerModelID))
         XCTAssertTrue(SpeechModelBundle.listen.contains { $0.id == SpeechModelFiles.listenerModelID })
+    }
+}
+
+// MARK: - Tone
+
+final class SpeechToneTests: XCTestCase {
+    private func tone(_ hertz: Double, amplitude: Float = 0.5, seconds: Double = 1) -> [Float] {
+        (0..<Int(seconds * 24_000)).map { Float(sin(Double($0) * 2 * .pi * hertz / 24_000)) * amplitude }
+    }
+
+    func testPitchIsMeasured() throws {
+        // Across the range of speaking voices, including ones that land between whole samples (no octave errors).
+        for hertz in [85.0, 110, 133, 140, 165, 220, 262, 330, 440] {
+            let pitch = try XCTUnwrap(SpeechTone.medianPitch(of: tone(hertz), sampleRate: 24_000))
+            XCTAssertEqual(pitch, hertz, accuracy: hertz * 0.02, "\(hertz) Hz")
+        }
+        XCTAssertNil(SpeechTone.medianPitch(of: [Float](repeating: 0, count: 24_000), sampleRate: 24_000))
+    }
+
+    /// Within three semitones of the usual pitch is fine; further off is a fault that grows with the distance.
+    func testATakeFarOffTheUsualPitchIsAFault() {
+        XCTAssertEqual(SpeechTone.pitchFaults(pitch: 140 * pow(2, 2.5 / 12), usual: 140), 0)
+        XCTAssertEqual(SpeechTone.pitchFaults(pitch: 140 * pow(2, -2.5 / 12), usual: 140), 0)
+        let five = SpeechTone.pitchFaults(pitch: 140 * pow(2, 5.0 / 12), usual: 140)
+        let seven = SpeechTone.pitchFaults(pitch: 140 * pow(2, 7.0 / 12), usual: 140)
+        XCTAssertGreaterThan(five, 0)
+        XCTAssertGreaterThan(seven, five)
+        // Without a pitch, or too few takes to know the usual one, nothing is judged.
+        XCTAssertEqual(SpeechTone.pitchFaults(pitch: nil, usual: 140), 0)
+        XCTAssertNil(SpeechTone.usualPitch(of: [140, 150, nil, 160]))
+        XCTAssertEqual(SpeechTone.usualPitch(of: [140, 150, 145, nil, 160, 300]), 150)
+    }
+
+    func testEveryTakeIsBroughtToOneLoudness() {
+        // A loud take is turned down to the target…
+        let loud = SpeechTone.leveled(tone(140, amplitude: 0.3), sampleRate: 24_000)
+        XCTAssertEqual(ToneMeasure.loudness(of: loud, sampleRate: 24_000), SpeechTone.loudness, accuracy: 0.5)
+        // …a quiet one is turned up, but never past a factor of four or a peak of 0.95…
+        let quiet = SpeechTone.leveled(tone(140, amplitude: 0.01), sampleRate: 24_000)
+        XCTAssertEqual(quiet.map { abs($0) }.max()!, 0.04, accuracy: 0.001)
+        let peaky = SpeechTone.leveled(tone(140, amplitude: 0.05) + [0.9] + tone(140, amplitude: 0.05), sampleRate: 24_000)
+        XCTAssertLessThanOrEqual(peaky.map { abs($0) }.max()!, 0.95 + 1e-6)
+        // …and silence stays silent.
+        XCTAssertEqual(SpeechTone.leveled([0, 0, 0], sampleRate: 24_000), [0, 0, 0])
+    }
+
+    /// One take of six comes out seven semitones up (an odd tone): it's made again, and the take in the usual voice kept.
+    func testASentenceInAnOddToneIsMadeAgain() async throws {
+        let synthesizer = ScriptedSynthesizer(takes: [[.clean, .clean, .high, .clean, .clean, .clean], [.clean]])
+        let speaker = SentenceSpeaker(synthesizer: synthesizer, aligner: FakeAligner())
+        let sentences = ReadingDocument(text: "Cells need energy. They get it from food. Plants make sugar. Animals eat plants. "
+            + "Fungi break things down. Bacteria are everywhere.").sentences
+        try XCTSkipUnless(sentences.count == 6, "Expected six sentences.")
+        let spoken = try await speaker.speak(sentences, voice: "ryan", language: .english)
+        XCTAssertEqual(synthesizer.batches.count, 2)
+        XCTAssertEqual(synthesizer.batches.last, ["Plants make sugar."])
+        let pitch = try XCTUnwrap(SpeechTone.medianPitch(of: spoken[2].samples, sampleRate: 24_000))
+        XCTAssertEqual(pitch, 220, accuracy: 220 * 0.03)
+    }
+}
+
+// MARK: - Pace
+
+final class SpeechPaceTests: XCTestCase {
+    func testSyllablesAreCounted() {
+        XCTAssertEqual(SpeechTone.syllables(in: "Step one, start with a guess.", language: .english), 6)
+        XCTAssertEqual(SpeechTone.syllables(in: "Each tree fixes a bit of what's still wrong.", language: .english), 10)
+        // An estimate: "residuals" (four) counts as three. Each take is held to takes of the same batch, so a
+        // sentence's count only has to be about right.
+        XCTAssertEqual(SpeechTone.syllables(in: "The residuals tell you which way is downhill.", language: .english), 11)
+        XCTAssertEqual(SpeechTone.syllables(in: "今天天气很好", language: .chinese), 6)
+    }
+
+    /// Up to a fifth slower or two fifths faster than usual is fine; further off is a fault that grows with the
+    /// distance.
+    func testATakeFarOffTheUsualPaceIsAFault() {
+        XCTAssertEqual(SpeechTone.paceFaults(pace: 3.4 * 0.82, usual: 3.4), 0)
+        XCTAssertEqual(SpeechTone.paceFaults(pace: 3.4 * 1.35, usual: 3.4), 0)
+        let drawnOut = SpeechTone.paceFaults(pace: 3.4 * 0.7, usual: 3.4)
+        let slowedRightDown = SpeechTone.paceFaults(pace: 3.4 * 0.5, usual: 3.4)
+        XCTAssertGreaterThan(drawnOut, 0)
+        XCTAssertGreaterThan(slowedRightDown, drawnOut)
+        XCTAssertGreaterThan(SpeechTone.paceFaults(pace: 3.4 * 1.5, usual: 3.4), 0)
+        XCTAssertEqual(SpeechTone.paceFaults(pace: nil, usual: 3.4), 0)
+        XCTAssertNil(SpeechTone.usualPace(of: [3, 3.5, nil]))
+    }
+
+    func testPaceIsSyllablesOverTheSpanOfSpeech() throws {
+        // A second of silence, two seconds of sound, a second of silence: ten syllables over the two seconds.
+        let sound = (0..<48_000).map { Float(sin(Double($0) * 2 * .pi * 140 / 24_000) * 0.4) }
+        let take = [Float](repeating: 0, count: 24_000) + sound + [Float](repeating: 0, count: 24_000)
+        let pace = try XCTUnwrap(SpeechTone.pace(of: take, sampleRate: 24_000, syllables: 10))
+        XCTAssertEqual(pace, 5, accuracy: 0.1)
+    }
+
+    /// One take of six is read at half the pace: it's made again, and the take at the usual pace kept.
+    func testASentenceReadSlowedDownIsMadeAgain() async throws {
+        let synthesizer = ScriptedSynthesizer(takes: [[.clean, .clean, .clean, .slow, .clean, .clean], [.clean]])
+        let speaker = SentenceSpeaker(synthesizer: synthesizer, aligner: FakeAligner())
+        let sentences = ReadingDocument(text: "Cells need energy. They get it from food. Plants make sugar. Animals eat plants. "
+            + "Fungi break things down. Bacteria are everywhere.").sentences
+        try XCTSkipUnless(sentences.count == 6, "Expected six sentences.")
+        let spoken = try await speaker.speak(sentences, voice: "ryan", language: .english)
+        XCTAssertEqual(synthesizer.batches.count, 2)
+        XCTAssertEqual(synthesizer.batches.last, ["Animals eat plants."])
+        let natural = Double(SpeechTone.syllables(in: "Animals eat plants.", language: .english)) / 3.4
+        XCTAssertEqual(Double(spoken[3].samples.count) / 24_000, max(natural, 1), accuracy: 0.05)
+    }
+
+    /// Sped up, a take is shorter by the speed and keeps its pitch, loudness and smoothness (no clicks where the
+    /// windows join).
+    func testATakeIsSpedUpAtTheSamePitch() throws {
+        for hertz in [110.0, 140, 220] {
+            let take = (0..<48_000).map { Float(sin(Double($0) * 2 * .pi * hertz / 24_000) * 0.4) }
+            let faster = SpeechTone.stretched(take, sampleRate: 24_000, speed: 1.25)
+            XCTAssertEqual(faster.count, 38_400)
+            let pitch = try XCTUnwrap(SpeechTone.medianPitch(of: faster, sampleRate: 24_000))
+            XCTAssertEqual(pitch, hertz, accuracy: hertz * 0.02, "\(hertz) Hz")
+            XCTAssertEqual(ToneMeasure.loudness(of: faster, sampleRate: 24_000), ToneMeasure.loudness(of: take, sampleRate: 24_000), accuracy: 1)
+            XCTAssertEqual(SpeechCheck.clicks(in: faster), 0, "\(hertz) Hz")
+        }
+        XCTAssertEqual(SpeechTone.stretched([0.1, 0.2], sampleRate: 24_000, speed: 1), [0.1, 0.2])
+    }
+
+    /// A kept take more than `allowedDrag` slower than usual is sped up to the usual pace, by at most
+    /// `fastestSpeedUp`; one a little slower, or faster, is left alone.
+    func testOnlyADrawnOutTakeIsSpedUp() {
+        let take = [Float](repeating: 0.2, count: 24_000)
+        XCTAssertEqual(SpeechTone.paced(take, sampleRate: 24_000, pace: 3.3, usual: 3.4).count, 24_000)
+        XCTAssertEqual(SpeechTone.paced(take, sampleRate: 24_000, pace: 4.5, usual: 3.4).count, 24_000)
+        XCTAssertEqual(SpeechTone.paced(take, sampleRate: 24_000, pace: nil, usual: 3.4).count, 24_000)
+        XCTAssertEqual(SpeechTone.paced(take, sampleRate: 24_000, pace: 2.72, usual: 3.4).count, 19_200)
+        XCTAssertEqual(SpeechTone.paced(take, sampleRate: 24_000, pace: 1.7, usual: 3.4).count, 16_000)
+    }
+
+    /// One sentence comes out drawn out at half the pace every time it's made: the take is kept, but sped up as far
+    /// as `fastestSpeedUp` goes, still at its pitch.
+    func testASentenceSlowEveryTimeIsSpedUp() async throws {
+        let synthesizer = ScriptedSynthesizer(takes: [[.clean, .clean, .clean, .slow, .clean, .clean], [.slow], [.slow]])
+        let speaker = SentenceSpeaker(synthesizer: synthesizer, aligner: FakeAligner())
+        let sentences = ReadingDocument(text: "Cells need energy. They get it from food. Plants make sugar. Animals eat plants. "
+            + "Fungi break things down. Bacteria are everywhere.").sentences
+        try XCTSkipUnless(sentences.count == 6, "Expected six sentences.")
+        let spoken = try await speaker.speak(sentences, voice: "ryan", language: .english)
+        XCTAssertEqual(synthesizer.batches.count, 3)
+        let natural = Double(SpeechTone.syllables(in: "Animals eat plants.", language: .english)) / 3.4
+        XCTAssertEqual(Double(spoken[3].samples.count) / 24_000, 2 * natural / SpeechTone.fastestSpeedUp, accuracy: 0.05)
+        let pitch = try XCTUnwrap(SpeechTone.medianPitch(of: spoken[3].samples, sampleRate: 24_000))
+        XCTAssertEqual(pitch, 220, accuracy: 220 * 0.02)
+        // The others, at the usual pace, are left as long as they were.
+        let plants = Double(SpeechTone.syllables(in: "Plants make sugar.", language: .english)) / 3.4
+        XCTAssertEqual(Double(spoken[2].samples.count) / 24_000, max(plants, 1), accuracy: 0.02)
     }
 }

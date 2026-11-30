@@ -65,7 +65,7 @@ struct ListenSettingsSection: View {
             Text("Listen")
         } footer: {
             Text("Listen reads text aloud on this Mac with Qwen3-TTS and times each word with Qwen3-ForcedAligner. "
-                + "The voice downloads once (about 4.2 GB), from the Listen pane or here, and then works offline; "
+                + "The voice downloads once (about 6.2 GB), from the Listen pane or here, and then works offline; "
                 + "your text never leaves this Mac. Play makes the speech for the whole text first, several sentences at once, then opens the reader. "
                 + "Making more at once is faster until the GPU is full (on a base M4, 24 at once is about 3.6 times as fast "
                 + "as 1, and 32 is no faster) but keeps "

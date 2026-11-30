@@ -24,10 +24,12 @@ final class ListenVoicePromptTests: XCTestCase {
     }
 
     /// Speech saved before whole-text prompts and whole decoding (made a word at a time, or decoded in 2-second pieces
-    /// that each lost a little) isn't reused.
+    /// that each lost a little) isn't reused, nor speech made by the 0.6B voice or read without the instruction.
     func testSpeechMadeAWordAtATimeIsMadeAgain() {
         let identifier = Qwen3Synthesizer().identifier
-        XCTAssertTrue(identifier.hasSuffix("|whole-text|whole-decode"), identifier)
+        XCTAssertTrue(identifier.contains("|whole-text|whole-decode|"), identifier)
+        XCTAssertTrue(identifier.hasSuffix("|\(Qwen3Synthesizer.instruction)"), identifier)
+        XCTAssertTrue(identifier.contains("1.7B"), identifier)
         XCTAssertNotEqual(identifier, "qwen3-tts|\(SpeechModelFiles.ttsModelID)")
     }
 
