@@ -36,23 +36,68 @@ final class ListenModel: ObservableObject {
     }
 
     /// How making the speech for a document is going.
+    ///
+    /// Sentences made together are made word by word side by side, so a batch takes about as long as its longest
+    /// sentence has words, however many sentences are in it. That's the "work" counted here: the words in each batch's
+    /// longest sentence. A batch can be the whole document (up to 64 sentences at once), so while one is being made its
+    /// progress is guessed from how long it's been going and how fast making was last time, rather than waiting for
+    /// it to finish.
     struct Preparation: Equatable {
         /// Sentences ready, of `total` (those saved from before count as ready).
         var done: Int
         var total: Int
-        /// Words made so far this time, of the `wordsToMake` that weren't saved, for the time-left estimate.
-        var wordsMade = 0
-        var wordsToMake: Int
-        /// Seconds spent making them, from when the voice was ready.
+        /// The share of the document's words saved from before, which counts as ready.
+        var savedShare = 0.0
+        /// Work for everything that wasn't saved, and for the batches made so far this time.
+        var work = 0
+        var workDone = 0
+        /// Work for the batch being made, and when it was started.
+        var batchWork = 0
+        var batchStarted: Date?
+        /// Seconds a word of work takes, remembered from before, until a batch has been made this time.
+        var expectedSecondsPerWork = ListenModel.defaultSecondsPerWork(sentencesAtOnce: 1)
+        /// Seconds spent making the batches done, from when the voice was ready.
         var secondsSpent = 0.0
 
-        var fraction: Double { total > 0 ? Double(done) / Double(total) : 0 }
+        /// Whether the speed comes from this time's batches rather than from before.
+        var isMeasured: Bool { workDone > 0 && secondsSpent > 0 }
+        var secondsPerWork: Double { isMeasured ? secondsSpent / Double(workDone) : expectedSecondsPerWork }
 
-        /// About how many seconds are left, once a batch has been made to go by.
-        var secondsLeft: Double? {
-            guard wordsMade > 0, secondsSpent > 0 else { return nil }
-            return secondsSpent / Double(wordsMade) * Double(max(wordsToMake - wordsMade, 0))
+        /// How much is ready, not counting the batch being made.
+        var fraction: Double { fraction(at: nil) }
+
+        /// How much is ready, with a guess at how far the batch being made has got by `now`.
+        func fraction(at now: Date?) -> Double {
+            guard work > 0 else { return total > 0 ? Double(done) / Double(total) : 0 }
+            let made = min((Double(workDone) + batchWorkDone(at: now)) / Double(work), 1)
+            return savedShare + (1 - savedShare) * made
         }
+
+        /// About how many seconds are left at `now`, or nil while it's still checking what's saved.
+        func secondsLeft(at now: Date?) -> Double? {
+            guard work > 0 else { return nil }
+            return max(Double(work - workDone) - batchWorkDone(at: now), 0) * secondsPerWork
+        }
+
+        /// The batch being made moves along at the expected speed until it's 90% done; if it's taking longer than
+        /// expected it then slows, getting ever closer to done without reaching it, so the bar never sits still
+        /// and never claims to be done before it is.
+        func batchWorkDone(at now: Date?) -> Double {
+            guard let now, let batchStarted, batchWork > 0 else { return 0 }
+            let expected = Double(batchWork) * secondsPerWork
+            guard expected > 0 else { return 0 }
+            let t = max(now.timeIntervalSince(batchStarted), 0) / expected
+            let share = t < 0.9 ? t : min(1 - 0.1 * exp(-(t - 0.9) / 0.6), 0.999)
+            return share * Double(batchWork)
+        }
+    }
+
+    /// A guess at the seconds per word of work before any speech has been made at this many sentences at once: one
+    /// sentence at a time Qwen3-TTS makes speech about as fast as it's spoken, and each step slows a little with every
+    /// sentence made beside it. It's replaced by the real speed after the first batch, and remembered for next time.
+    nonisolated static func defaultSecondsPerWork(sentencesAtOnce: Int) -> Double {
+        // 0.4 s a word is 150 words a minute, an average speaking pace.
+        0.4 * (1 + 0.03 * Double(max(sentencesAtOnce, 1) - 1))
     }
 
     /// Sentences loaded from disk ahead of the one playing.
@@ -145,6 +190,8 @@ final class ListenModel: ObservableObject {
         static let sentencesAtOnce = "listen.sentencesAtOnce"
         static let documentName = "listen.documentName"
         static let positions = "listen.positions"
+        /// Seconds per word of work last time, by sentences at once, for the time-left estimate.
+        static let secondsPerWork = "listen.secondsPerWork"
     }
 
     init(
@@ -237,7 +284,7 @@ final class ListenModel: ObservableObject {
         let voice = voiceID
         let atOnce = max(sentencesAtOnce, 1)
         let keys = keys(for: document, voice: voice, language: language)
-        preparation = Preparation(done: 0, total: document.sentences.count, wordsToMake: 0)
+        preparation = Preparation(done: 0, total: document.sentences.count)
         preparer = Task { [weak self, store, speaker] in
             let sentences = document.sentences
             let missing = await Task.detached(priority: .userInitiated) {
@@ -248,20 +295,27 @@ final class ListenModel: ObservableObject {
                 self.finishPreparing(at: place, startPlaying: startPlaying)
                 return
             }
+            // Longest first, so sentences made together end about together, and the time-left estimate errs
+            // long rather than short.
+            let order = missing.sorted { sentences[$0].spokenText.count > sentences[$1].spokenText.count }
+            let batches = stride(from: 0, to: order.count, by: atOnce).map { Array(order[$0..<min($0 + atOnce, order.count)]) }
+            let batchWork = batches.map { batch in batch.map { sentences[$0].words.count }.max() ?? 0 }
+            let allWords = sentences.reduce(0) { $0 + $1.words.count }
+            let missingWords = missing.reduce(0) { $0 + sentences[$1].words.count }
             self.preparation = Preparation(
                 done: sentences.count - missing.count,
                 total: sentences.count,
-                wordsToMake: missing.reduce(0) { $0 + sentences[$1].words.count }
+                savedShare: allWords > 0 ? Double(allWords - missingWords) / Double(allWords) : 0,
+                work: max(batchWork.reduce(0, +), 1),
+                expectedSecondsPerWork: self.rememberedSecondsPerWork(sentencesAtOnce: atOnce)
             )
             do {
                 try await self.loadVoice()
-                // Longest first, so sentences made together end about together, and the time-left estimate errs
-                // long rather than short.
-                let order = missing.sorted { sentences[$0].spokenText.count > sentences[$1].spokenText.count }
                 let started = ContinuousClock.now
-                for batchStart in stride(from: 0, to: order.count, by: atOnce) {
+                for (batch, work) in zip(batches, batchWork) {
                     try Task.checkCancellation()
-                    let batch = Array(order[batchStart..<min(batchStart + atOnce, order.count)])
+                    self.preparation?.batchWork = work
+                    self.preparation?.batchStarted = Date()
                     let made = try await speaker.speak(batch.map { sentences[$0] }, voice: voice, language: language)
                     // Saved even if cancelled meanwhile: it's made, and kept for next time.
                     for (index, sentence) in zip(batch, made) {
@@ -270,8 +324,13 @@ final class ListenModel: ObservableObject {
                     }
                     let elapsed = ContinuousClock.now - started
                     self.preparation?.done += batch.count
-                    self.preparation?.wordsMade += batch.reduce(0) { $0 + sentences[$1].words.count }
+                    self.preparation?.workDone += work
+                    self.preparation?.batchWork = 0
+                    self.preparation?.batchStarted = nil
                     self.preparation?.secondsSpent = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+                    if let preparation = self.preparation, preparation.isMeasured {
+                        self.rememberSecondsPerWork(preparation.secondsPerWork, sentencesAtOnce: atOnce)
+                    }
                 }
             } catch is CancellationError {
                 return
@@ -330,6 +389,20 @@ final class ListenModel: ObservableObject {
         return document.sentences.map {
             SpokenSentenceStore.key(text: $0.voiceText(in: language), engine: identifier, voice: voice, language: language.rawValue)
         }
+    }
+
+    /// How fast making speech was last time at this many sentences at once (or a guess, the first time).
+    func rememberedSecondsPerWork(sentencesAtOnce: Int) -> Double {
+        let saved = defaults.dictionary(forKey: Keys.secondsPerWork)?[String(sentencesAtOnce)] as? Double
+        guard let saved, saved.isFinite, saved > 0 else { return Self.defaultSecondsPerWork(sentencesAtOnce: sentencesAtOnce) }
+        return saved
+    }
+
+    private func rememberSecondsPerWork(_ seconds: Double, sentencesAtOnce: Int) {
+        guard seconds.isFinite, seconds > 0 else { return }
+        var saved = defaults.dictionary(forKey: Keys.secondsPerWork) ?? [:]
+        saved[String(sentencesAtOnce)] = seconds
+        defaults.set(saved, forKey: Keys.secondsPerWork)
     }
 
     // MARK: - Reading
