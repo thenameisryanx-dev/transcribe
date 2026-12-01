@@ -156,13 +156,18 @@ struct ListenPaneView: View {
             Text(model.documentName.map { "Making the speech for “\($0)”" } ?? "Making the speech")
                 .font(.title3.weight(.semibold))
                 .multilineTextAlignment(.center)
-            ProgressView(value: preparingFraction)
-                .frame(width: 360)
-            Text(preparingStatus)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-                .multilineTextAlignment(.center)
+            // Ticks so the bar and time left move while a batch is being made, not only when one finishes.
+            TimelineView(.periodic(from: .now, by: 0.25)) { context in
+                VStack(spacing: 14) {
+                    ProgressView(value: preparingFraction(at: context.date))
+                        .frame(width: 360)
+                    Text(preparingStatus(at: context.date))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .multilineTextAlignment(.center)
+                }
+            }
             Text("The reader opens when it's done. Speech already made is kept, so cancelling loses nothing.")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
@@ -176,25 +181,29 @@ struct ListenPaneView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var preparingFraction: Double {
+    private func preparingFraction(at now: Date) -> Double {
         if case .loading(let progress, _) = model.voiceState { return progress }
-        return model.preparation?.fraction ?? 0
+        return model.preparation?.fraction(at: now) ?? 0
     }
 
-    private var preparingStatus: String {
+    private func preparingStatus(at now: Date) -> String {
         if case .loading(_, let message) = model.voiceState {
             return message
         }
         guard let preparation = model.preparation else { return "" }
-        guard preparation.wordsToMake > 0 else { return "Checking what's already made…" }
+        guard let seconds = preparation.secondsLeft(at: now) else { return "Checking what's already made…" }
         var parts = ["\(preparation.done) of \(preparation.total) sentences"]
-        if let seconds = preparation.secondsLeft {
-            parts.append(seconds < 60 ? "under a minute left" : "about \(Int((seconds / 60).rounded())) min left")
-        } else {
-            parts.append("working out how long it will take…")
-        }
+        let left = Self.timeLeft(seconds)
+        // Until a batch is made this time, the time left is from how fast it was before (or a guess).
+        parts.append(preparation.isMeasured ? left : "\(left) (estimate)")
         parts.append("\(model.sentencesAtOnce) at once")
         return parts.joined(separator: " · ")
+    }
+
+    static func timeLeft(_ seconds: Double) -> String {
+        if seconds < 10 { return "almost done" }
+        if seconds < 60 { return "about \(Int((seconds / 5).rounded()) * 5) sec left" }
+        return "about \(Int((seconds / 60).rounded())) min left"
     }
 
     // MARK: - Transport

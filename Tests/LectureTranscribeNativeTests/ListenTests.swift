@@ -657,9 +657,60 @@ final class ListenModelTests: XCTestCase {
         XCTAssertEqual(model.preparation?.done, 2)
         XCTAssertEqual(model.preparation?.total, 6)
         XCTAssertEqual(model.preparation?.fraction ?? 0, 1.0 / 3, accuracy: 0.001)
-        XCTAssertNotNil(model.preparation?.secondsLeft)
+        XCTAssertNotNil(model.preparation?.secondsLeft(at: Date()))
         XCTAssertTrue(model.isPreparing)
         model.cancelPreparing()
+    }
+
+    @MainActor
+    func testProgressMovesWhileTheFirstBatchIsBeingMade() async throws {
+        // One batch holds the whole document, so no sentence is done until it's all done.
+        let synthesizer = FakeSynthesizer(secondsToMake: 0.6)
+        let model = makeTestListenModel(directory: directory, synthesizer: synthesizer, sentencesAtOnce: 8)
+        model.text = sentences(6)
+        model.play()
+        await waitUntil { model.preparation?.batchStarted != nil }
+        let preparation = try XCTUnwrap(model.preparation)
+        let started = try XCTUnwrap(preparation.batchStarted)
+        XCTAssertEqual(preparation.done, 0)
+        XCTAssertFalse(preparation.isMeasured)
+        // A guess at how long it takes before anything is made, and a bar that moves with time.
+        let leftAtStart = try XCTUnwrap(preparation.secondsLeft(at: started))
+        XCTAssertGreaterThan(leftAtStart, 0)
+        XCTAssertEqual(preparation.fraction(at: started), 0, accuracy: 0.001)
+        XCTAssertGreaterThan(preparation.fraction(at: started.addingTimeInterval(1)), 0)
+        XCTAssertLessThan(try XCTUnwrap(preparation.secondsLeft(at: started.addingTimeInterval(1))), leftAtStart)
+        await waitUntil { model.isReading }
+        // The speed is remembered for next time.
+        let remembered = model.rememberedSecondsPerWork(sentencesAtOnce: 8)
+        XCTAssertNotEqual(remembered, ListenModel.defaultSecondsPerWork(sentencesAtOnce: 8))
+        XCTAssertGreaterThan(remembered, 0.05)
+        model.editText()
+    }
+
+    func testABatchSlowerThanExpectedNeverLooksDone() {
+        let start = Date()
+        var preparation = ListenModel.Preparation(done: 0, total: 4)
+        preparation.work = 10
+        preparation.batchWork = 10
+        preparation.batchStarted = start
+        preparation.expectedSecondsPerWork = 1
+        XCTAssertEqual(preparation.fraction(at: start.addingTimeInterval(5)), 0.5, accuracy: 0.001)
+        let late = preparation.fraction(at: start.addingTimeInterval(12))
+        let later = preparation.fraction(at: start.addingTimeInterval(60))
+        XCTAssertGreaterThan(late, 0.9)
+        XCTAssertGreaterThan(later, late, "It keeps creeping forward")
+        XCTAssertLessThan(later, 1)
+        // Saved sentences count as ready from the start.
+        preparation.savedShare = 0.5
+        XCTAssertEqual(preparation.fraction(at: start), 0.5, accuracy: 0.001)
+        XCTAssertEqual(preparation.fraction(at: start.addingTimeInterval(5)), 0.75, accuracy: 0.001)
+    }
+
+    func testTimeLeftWording() {
+        XCTAssertEqual(ListenPaneView.timeLeft(4), "almost done")
+        XCTAssertEqual(ListenPaneView.timeLeft(42), "about 40 sec left")
+        XCTAssertEqual(ListenPaneView.timeLeft(200), "about 3 min left")
     }
 
     @MainActor
